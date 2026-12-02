@@ -7,8 +7,11 @@ var builder = Host.CreateApplicationBuilder(args);
 
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? "Server=localhost;Database=SmtpEngineDb;Trusted_Connection=True;TrustServerCertificate=True;";
+var masterKey = builder.Configuration["Encryption:MasterKey"];
 
-builder.Services.AddSmtpEngine(options => options.UseSqlServer(connectionString));
+builder.Services.AddSmtpEngine(
+    options => options.UseSqlServer(connectionString),
+    masterEncryptionKey: masterKey);
 builder.Services.AddHostedService<EmailQueueWorker>();
 
 var host = builder.Build();

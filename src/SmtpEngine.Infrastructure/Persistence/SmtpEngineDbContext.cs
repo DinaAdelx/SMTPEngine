@@ -17,6 +17,8 @@ public class SmtpEngineDbContext : DbContext
     public DbSet<EmailQueueItem> EmailQueue => Set<EmailQueueItem>();
     public DbSet<DeadLetterMessage> DeadLetterMessages => Set<DeadLetterMessage>();
     public DbSet<EmailAuditLog> EmailAuditLogs => Set<EmailAuditLog>();
+    public DbSet<AppUser> Users => Set<AppUser>();
+    public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -101,6 +103,28 @@ public class SmtpEngineDbContext : DbContext
             b.Property(x => x.EntityType).IsRequired().HasMaxLength(100);
             b.Property(x => x.EntityId).IsRequired().HasMaxLength(100);
             b.HasIndex(x => x.CreatedAtUtc);
+        });
+
+        modelBuilder.Entity<AppUser>(b =>
+        {
+            b.ToTable("Users");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Email).IsRequired().HasMaxLength(320);
+            b.Property(x => x.NormalizedEmail).IsRequired().HasMaxLength(320);
+            b.Property(x => x.FullName).IsRequired().HasMaxLength(200);
+            b.Property(x => x.PasswordHash).IsRequired().HasMaxLength(512);
+            b.Property(x => x.Role).IsRequired().HasMaxLength(50);
+            b.HasIndex(x => x.NormalizedEmail).IsUnique();
+            b.HasMany(x => x.RefreshTokens).WithOne(t => t.User).HasForeignKey(t => t.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<RefreshToken>(b =>
+        {
+            b.ToTable("RefreshTokens");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.TokenHash).IsRequired().HasMaxLength(128);
+            b.HasIndex(x => x.TokenHash).IsUnique();
+            b.HasIndex(x => new { x.UserId, x.ExpiresAtUtc });
         });
     }
 }

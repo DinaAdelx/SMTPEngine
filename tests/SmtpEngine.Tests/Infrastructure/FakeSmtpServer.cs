@@ -30,6 +30,8 @@ public sealed class FakeSmtpServerOptions
     public int DelayBeforeDataResponseMs { get; set; }
     public bool DropConnectionAfterDataTerminator { get; set; }
     public List<string>? ExtraEhloExtensions { get; set; }
+    public HashSet<string>? RejectRecipients { get; set; }
+    public bool SupportSmtpUtf8 { get; set; }
 }
 
 public sealed class FakeSmtpServer : IAsyncDisposable
@@ -116,6 +118,7 @@ public sealed class FakeSmtpServer : IAsyncDisposable
                     extensions.Add("AUTH PLAIN LOGIN");
                     if (Options.MaxSizeBytes.HasValue) extensions.Add($"SIZE {Options.MaxSizeBytes.Value}");
                     extensions.Add("8BITMIME");
+                    if (Options.SupportSmtpUtf8) extensions.Add("SMTPUTF8");
                     if (Options.ExtraEhloExtensions != null)
                         extensions.AddRange(Options.ExtraEhloExtensions);
 
@@ -198,7 +201,8 @@ public sealed class FakeSmtpServer : IAsyncDisposable
                 }
                 else if (upper.StartsWith("RCPT TO:"))
                 {
-                    if (Options.ReturnPermanent550)
+                    var rcptAddr = ExtractAddress(line["RCPT TO:".Length..]);
+                    if (Options.ReturnPermanent550 || (Options.RejectRecipients != null && Options.RejectRecipients.Contains(rcptAddr, StringComparer.OrdinalIgnoreCase)))
                     {
                         await WriteLineAsync(stream, "550 5.1.1 Recipient address rejected: User unknown", ct);
                         continue;
@@ -210,7 +214,7 @@ public sealed class FakeSmtpServer : IAsyncDisposable
                         continue;
                     }
 
-                    rcptTo.Add(ExtractAddress(line["RCPT TO:".Length..]));
+                    rcptTo.Add(rcptAddr);
                     await WriteLineAsync(stream, "250 2.1.5 Recipient OK", ct);
                 }
                 else if (upper == "DATA")

@@ -17,14 +17,17 @@ public sealed class TestEnvironment : IAsyncDisposable
     public TestEnvironment(
         X509Certificate2? trustedTestCert = null,
         TimeSpan? retryBaseDelay = null,
-        int globalMaxConnections = 20)
+        int globalMaxConnections = 20,
+        int rateLimitPerMinute = 1000,
+        string? dbPath = null)
     {
-        _dbPath = Path.Combine(Path.GetTempPath(), $"smtpengine_test_{Guid.NewGuid():N}.db");
+        _dbPath = dbPath ?? Path.Combine(Path.GetTempPath(), $"smtpengine_test_{Guid.NewGuid():N}.db");
 
         var poolOptions = new SmtpConnectionPoolOptions
         {
             GlobalMaxConcurrentConnections = globalMaxConnections,
-            IdleTimeout = TimeSpan.FromSeconds(30)
+            IdleTimeout = TimeSpan.FromSeconds(30),
+            CertificateRevocationMode = X509RevocationMode.NoCheck
         };
 
         if (trustedTestCert != null)
@@ -46,7 +49,9 @@ public sealed class TestEnvironment : IAsyncDisposable
         sc.AddSmtpEngine(
             opt => opt.UseSqlite($"Data Source={_dbPath}"),
             poolOptions: poolOptions,
-            retryBaseDelay: retryBaseDelay ?? TimeSpan.FromMilliseconds(20));
+            retryBaseDelay: retryBaseDelay ?? TimeSpan.FromMilliseconds(20),
+            masterEncryptionKey: "TestEnvironment-Explicit-Key-32Bytes!",
+            rateLimitPerMinute: rateLimitPerMinute);
 
         Services = sc.BuildServiceProvider();
 

@@ -36,7 +36,10 @@ public sealed class EmailDeliveryRepository : IEmailDeliveryRepository
     public async Task UpdateMessageAsync(EmailMessage message, CancellationToken ct = default)
     {
         message.UpdatedAtUtc = DateTime.UtcNow;
-        _db.EmailMessages.Update(message);
+        if (_db.Entry(message).State == EntityState.Detached)
+        {
+            _db.EmailMessages.Update(message);
+        }
         await _db.SaveChangesAsync(ct);
     }
 

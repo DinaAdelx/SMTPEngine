@@ -1,6 +1,7 @@
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using SmtpEngine.Domain.Interfaces;
 using SmtpEngine.Domain.Models;
@@ -29,6 +30,7 @@ public sealed class TcpSmtpConnection : ISmtpConnection
         int timeoutMs,
         bool implicitTls,
         RemoteCertificateValidationCallback? certValidator = null,
+        X509RevocationMode revocationMode = X509RevocationMode.Online,
         CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -44,7 +46,7 @@ public sealed class TcpSmtpConnection : ISmtpConnection
 
             if (implicitTls)
             {
-                await UpgradeToTlsAsync(host, certValidator, cts.Token);
+                await UpgradeToTlsAsync(host, certValidator, revocationMode, cts.Token);
             }
 
             LastUsedAtUtc = DateTime.UtcNow;
@@ -58,6 +60,7 @@ public sealed class TcpSmtpConnection : ISmtpConnection
     public async Task UpgradeToTlsAsync(
         string targetHost,
         RemoteCertificateValidationCallback? certValidator = null,
+        X509RevocationMode revocationMode = X509RevocationMode.Online,
         CancellationToken ct = default)
     {
         if (_activeStream == null)
@@ -72,7 +75,7 @@ public sealed class TcpSmtpConnection : ISmtpConnection
         {
             TargetHost = targetHost,
             EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-            CertificateRevocationCheckMode = System.Security.Cryptography.X509Certificates.X509RevocationMode.NoCheck
+            CertificateRevocationCheckMode = revocationMode
         };
 
         await sslStream.AuthenticateAsClientAsync(options, ct);

@@ -3,9 +3,9 @@
 ## Test Suite Summary
 
 - **Command**: `dotnet test --verbosity normal`
-- **Result**: **Passed** — Total tests: 25, Passed: 25, Failed: 0, Skipped: 0
-- **Total Test Execution Time**: 16.1365 seconds
-- **Build**: 0 Warnings, 0 Errors
+- **Result**: **Passed** — Total tests: 36, Passed: 35, Skipped: 1 (`RealSmtpProvider_WhenConfiguredViaEnvironment_DeliversEmail` when env vars are unset), Failed: 0
+- **Total Test Execution Time**: 13.5337 seconds
+- **Build**: 0 Errors (note: `SmtpEngine.API` was running in Visual Studio 2022 during the build, locking copy to `SmtpEngine.API/bin`)
 
 ## Scenario Coverage (T01–T25)
 

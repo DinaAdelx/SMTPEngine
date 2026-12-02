@@ -8,6 +8,9 @@ namespace SmtpEngine.Infrastructure.Smtp;
 
 public sealed partial class SmtpResponseParser : ISmtpResponseParser
 {
+    private const int MaxResponseLines = 256;
+    private const int MaxResponseChars = 65536;
+
     [GeneratedRegex(@"^([245]\.\d+\.\d+)\b")]
     private static partial Regex EnhancedStatusRegex();
 
@@ -17,6 +20,7 @@ public sealed partial class SmtpResponseParser : ISmtpResponseParser
         var rawLines = new List<string>();
         int? firstCode = null;
         string? enhancedCode = null;
+        int totalChars = 0;
 
         while (true)
         {
@@ -26,11 +30,34 @@ public sealed partial class SmtpResponseParser : ISmtpResponseParser
                 throw new IOException("Unexpected end of stream while reading SMTP server response.");
             }
 
+            if (lines.Count >= MaxResponseLines || (totalChars + line.Length) > MaxResponseChars)
+            {
+                throw new SmtpProtocolException(
+                    "SMTP server response exceeded maximum allowed line or byte limit.",
+                    category: SmtpErrorCategory.Permanent);
+            }
+
+            totalChars += line.Length;
             rawLines.Add(line);
 
-            if (line.Length < 3 || !int.TryParse(line.AsSpan(0, 3), out int code))
+            if (line.Length < 3 ||
+                !char.IsDigit(line[0]) || !char.IsDigit(line[1]) || !char.IsDigit(line[2]) ||
+                !int.TryParse(line.AsSpan(0, 3), out int code))
             {
                 throw new SmtpProtocolException($"Malformed SMTP response line: '{line}'", category: SmtpErrorCategory.Permanent);
+            }
+
+            if (line.Length > 3 && line[3] != '-' && line[3] != ' ')
+            {
+                throw new SmtpProtocolException($"Malformed SMTP response separator in line: '{line}'", code, SmtpErrorCategory.Permanent);
+            }
+
+            if (firstCode.HasValue && firstCode.Value != code)
+            {
+                throw new SmtpProtocolException(
+                    $"Mismatched SMTP multiline response code: expected {firstCode.Value}, got {code}.",
+                    code,
+                    SmtpErrorCategory.Permanent);
             }
 
             firstCode ??= code;
@@ -44,7 +71,6 @@ public sealed partial class SmtpResponseParser : ISmtpResponseParser
                     enhancedCode = match.Groups[1].Value;
             }
 
-            // Continuation line has '-' at index 3; final line has ' ' or length == 3
             bool isContinuation = line.Length >= 4 && line[3] == '-';
             if (!isContinuation)
             {
@@ -65,7 +91,6 @@ public sealed partial class SmtpResponseParser : ISmtpResponseParser
         if (!ehloResponse.IsPositiveCompletion)
             return capabilities;
 
-        // First line is greeting (domain + optional text); extensions start from line index 1
         for (int i = 1; i < ehloResponse.Lines.Count; i++)
         {
             var ext = ehloResponse.Lines[i].Trim();
@@ -85,6 +110,10 @@ public sealed partial class SmtpResponseParser : ISmtpResponseParser
             else if (upper == "8BITMIME")
             {
                 capabilities.Supports8BitMime = true;
+            }
+            else if (upper == "SMTPUTF8")
+            {
+                capabilities.SupportsSmtpUtf8 = true;
             }
             else if (upper.StartsWith("AUTH ", StringComparison.Ordinal) || upper.StartsWith("AUTH=", StringComparison.Ordinal))
             {

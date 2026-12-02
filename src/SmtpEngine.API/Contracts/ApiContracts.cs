@@ -33,6 +33,13 @@ public record DeliveryAttemptDto(
     string? SmtpResponseMessage,
     string? ErrorMessage);
 
+public record RecipientStatusDto(
+    string Address,
+    RecipientType Type,
+    EmailDeliveryStatus DeliveryOutcome,
+    int? SmtpResponseCode,
+    string? SmtpResponseMessage);
+
 public record EmailStatusResponse(
     Guid Id,
     string? IdempotencyKey,
@@ -44,6 +51,7 @@ public record EmailStatusResponse(
     string? LastSmtpResponseMessage,
     DateTime CreatedAtUtc,
     DateTime? AcceptedAtUtc,
+    List<RecipientStatusDto> Recipients,
     List<DeliveryAttemptDto> Attempts);
 
 public record CreateSmtpConfigRequest(
@@ -106,3 +114,17 @@ public record MonitoringSummaryResponse(
     int ConnectionFailures,
     Dictionary<int, int> SmtpResponseCodes,
     List<ConfigurationHealthDto> ConfigurationHealth);
+
+public record RegisterRequest(string Email, string FullName, string Password);
+
+public record LoginRequest(string Email, string Password);
+
+public record RefreshTokenRequest(string RefreshToken);
+
+public record UserInfoDto(Guid Id, string Email, string FullName, string Role);
+
+public record AuthResponse(
+    string AccessToken,
+    DateTime ExpiresAtUtc,
+    string RefreshToken,
+    UserInfoDto User);

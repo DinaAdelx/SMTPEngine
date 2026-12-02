@@ -9,10 +9,12 @@ namespace SmtpEngine.Infrastructure.Smtp;
 public sealed class SmtpAuthenticator : ISmtpAuthenticator
 {
     private readonly ISmtpCommandExecutor _executor;
+    private readonly bool _allowInsecurePlaintextAuth;
 
-    public SmtpAuthenticator(ISmtpCommandExecutor executor)
+    public SmtpAuthenticator(ISmtpCommandExecutor executor, bool allowInsecurePlaintextAuth = false)
     {
         _executor = executor;
+        _allowInsecurePlaintextAuth = allowInsecurePlaintextAuth;
     }
 
     public async Task AuthenticateAsync(
@@ -25,10 +27,10 @@ public sealed class SmtpAuthenticator : ISmtpAuthenticator
         if (config.AuthMechanism == SmtpAuthMechanism.None)
             return;
 
-        if (config.TlsMode != TlsMode.None && !connection.IsTlsActive)
+        if (!connection.IsTlsActive && !_allowInsecurePlaintextAuth)
         {
             throw new SmtpProtocolException(
-                "TLS must be active before transmitting SMTP authentication credentials.",
+                "Refusing to transmit SMTP authentication credentials over an unencrypted connection. TLS is required.",
                 category: SmtpErrorCategory.Configuration);
         }
 

@@ -16,7 +16,7 @@ public sealed class EmailDeliveryService : IEmailDeliveryService
     private readonly ISmtpClient _smtpClient;
     private readonly ICredentialProtector _credentialProtector;
     private readonly EmailSecurityValidator _validator;
-    private readonly SlidingWindowRateLimiter _rateLimiter;
+    private readonly IRateLimiter _rateLimiter;
     private readonly ILogger<EmailDeliveryService> _logger;
 
     public EmailDeliveryService(
@@ -27,7 +27,7 @@ public sealed class EmailDeliveryService : IEmailDeliveryService
         ISmtpClient smtpClient,
         ICredentialProtector credentialProtector,
         EmailSecurityValidator validator,
-        SlidingWindowRateLimiter rateLimiter,
+        IRateLimiter rateLimiter,
         ILogger<EmailDeliveryService> logger)
     {
         _configRepo = configRepo;
@@ -62,7 +62,7 @@ public sealed class EmailDeliveryService : IEmailDeliveryService
         message.SmtpConfigurationId = config.Id;
 
         _validator.ValidateEmailMessage(message);
-        _rateLimiter.EnsureWithinLimit(config.Id);
+        await _rateLimiter.EnsureWithinLimitAsync(config.Id, ct);
 
         message.Status = EmailDeliveryStatus.Queued;
         message.CreatedAtUtc = DateTime.UtcNow;
@@ -111,12 +111,30 @@ public sealed class EmailDeliveryService : IEmailDeliveryService
         try
         {
             var rawMime = _mimeBuilder.BuildMimeMessage(message);
-            var envelopeRecipients = message.Recipients.Select(r => r.Address).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            // Only send to recipients not already accepted (safe partial-failure retry)
+            var envelopeRecipients = message.Recipients
+                .Where(r => r.DeliveryOutcome != EmailDeliveryStatus.AcceptedByServer)
+                .Select(r => r.Address)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (envelopeRecipients.Count == 0)
+            {
+                envelopeRecipients = message.Recipients
+                    .Select(r => r.Address)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
+
             var plainPassword = string.IsNullOrEmpty(config.EncryptedPassword)
                 ? null
                 : _credentialProtector.Unprotect(config.EncryptedPassword);
 
             result = await _smtpClient.SendAsync(config, plainPassword, message.FromAddress, envelopeRecipients, rawMime, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -126,6 +144,29 @@ public sealed class EmailDeliveryService : IEmailDeliveryService
                 ErrorCategory = SmtpErrorCategory.Configuration,
                 ErrorMessage = ex.Message
             };
+        }
+
+        // Persist per-recipient outcomes
+        var now = DateTime.UtcNow;
+        if (result.RecipientResults.Count > 0)
+        {
+            var byAddress = result.RecipientResults.ToDictionary(r => r.Address, StringComparer.OrdinalIgnoreCase);
+            foreach (var recipient in message.Recipients)
+            {
+                if (byAddress.TryGetValue(recipient.Address, out var rr))
+                {
+                    recipient.DeliveryOutcome = rr.Accepted
+                        ? (result.Outcome is EmailDeliveryStatus.AcceptedByServer or EmailDeliveryStatus.PartiallyAccepted
+                            ? EmailDeliveryStatus.AcceptedByServer
+                            : result.Outcome)
+                        : (rr.ErrorCategory == SmtpErrorCategory.Permanent
+                            ? EmailDeliveryStatus.Rejected
+                            : EmailDeliveryStatus.Failed);
+                    recipient.SmtpResponseCode = rr.ResponseCode;
+                    recipient.SmtpResponseMessage = rr.ResponseMessage;
+                    recipient.LastAttemptAtUtc = now;
+                }
+            }
         }
 
         var attempt = new EmailDeliveryAttempt

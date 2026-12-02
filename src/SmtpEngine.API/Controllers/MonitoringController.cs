@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using SmtpEngine.API.Contracts;
@@ -8,6 +9,7 @@ using SmtpEngine.Infrastructure.Persistence;
 namespace SmtpEngine.API.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/monitoring")]
 public sealed class MonitoringController : ControllerBase
 {

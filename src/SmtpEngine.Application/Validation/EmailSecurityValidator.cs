@@ -67,7 +67,12 @@ public sealed partial class EmailSecurityValidator
     }
 }
 
-public sealed class SlidingWindowRateLimiter
+public interface IRateLimiter
+{
+    Task EnsureWithinLimitAsync(Guid configurationId, CancellationToken ct = default);
+}
+
+public sealed class SlidingWindowRateLimiter : IRateLimiter
 {
     private readonly ConcurrentDictionary<Guid, Queue<DateTime>> _windows = new();
     private readonly int _maxRequestsPerMinute;
@@ -75,6 +80,12 @@ public sealed class SlidingWindowRateLimiter
     public SlidingWindowRateLimiter(int maxRequestsPerMinute = 1000)
     {
         _maxRequestsPerMinute = maxRequestsPerMinute;
+    }
+
+    public Task EnsureWithinLimitAsync(Guid configurationId, CancellationToken ct = default)
+    {
+        EnsureWithinLimit(configurationId);
+        return Task.CompletedTask;
     }
 
     public void EnsureWithinLimit(Guid configurationId)

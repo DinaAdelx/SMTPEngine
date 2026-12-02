@@ -1,4 +1,5 @@
 using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
 using SmtpEngine.Domain.Entities;
 using SmtpEngine.Domain.Models;
 
@@ -13,8 +14,8 @@ public interface ISmtpConnection : IAsyncDisposable
     DateTime LastUsedAtUtc { get; set; }
     SmtpCapabilities Capabilities { get; set; }
 
-    Task ConnectAsync(string host, int port, int timeoutMs, bool implicitTls, RemoteCertificateValidationCallback? certValidator = null, CancellationToken ct = default);
-    Task UpgradeToTlsAsync(string targetHost, RemoteCertificateValidationCallback? certValidator = null, CancellationToken ct = default);
+    Task ConnectAsync(string host, int port, int timeoutMs, bool implicitTls, RemoteCertificateValidationCallback? certValidator = null, X509RevocationMode revocationMode = X509RevocationMode.Online, CancellationToken ct = default);
+    Task UpgradeToTlsAsync(string targetHost, RemoteCertificateValidationCallback? certValidator = null, X509RevocationMode revocationMode = X509RevocationMode.Online, CancellationToken ct = default);
     Task WriteLineAsync(string line, int timeoutMs, CancellationToken ct = default);
     Task WriteRawAsync(ReadOnlyMemory<byte> data, int timeoutMs, CancellationToken ct = default);
     Task<string?> ReadLineAsync(int timeoutMs, CancellationToken ct = default);

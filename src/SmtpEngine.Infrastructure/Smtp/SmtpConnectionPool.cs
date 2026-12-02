@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net.Security;
 using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using SmtpEngine.Domain.Entities;
 using SmtpEngine.Domain.Enums;
 using SmtpEngine.Domain.Exceptions;
@@ -13,6 +14,7 @@ public sealed class SmtpConnectionPoolOptions
     public int GlobalMaxConcurrentConnections { get; set; } = 20;
     public TimeSpan IdleTimeout { get; set; } = TimeSpan.FromSeconds(60);
     public string LocalHeloDomain { get; set; } = "localhost";
+    public X509RevocationMode CertificateRevocationMode { get; set; } = X509RevocationMode.Online;
     public Func<Guid, RemoteCertificateValidationCallback?>? CertificateValidatorResolver { get; set; }
 }
 
@@ -165,6 +167,7 @@ public sealed class SmtpConnectionPool : ISmtpConnectionPool
                 config.ConnectionTimeoutMs,
                 implicitTls: config.TlsMode == TlsMode.ImplicitTls,
                 certValidator: certValidator,
+                revocationMode: _options.CertificateRevocationMode,
                 ct: ct);
 
             // Read initial 220 server greeting
@@ -233,7 +236,7 @@ public sealed class SmtpConnectionPool : ISmtpConnectionPool
                         SmtpResponseParser.ClassifyStatusCode(startTlsResp.Code));
                 }
 
-                await connection.UpgradeToTlsAsync(config.Host, certValidator, ct);
+                await connection.UpgradeToTlsAsync(config.Host, certValidator, _options.CertificateRevocationMode, ct);
 
                 // RFC 3207: Must re-issue EHLO after STARTTLS
                 ehloResponse = await _commandExecutor.ExecuteAsync(

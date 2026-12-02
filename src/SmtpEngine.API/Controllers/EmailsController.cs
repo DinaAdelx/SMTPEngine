@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SmtpEngine.API.Contracts;
 using SmtpEngine.Domain.Entities;
@@ -7,6 +8,7 @@ using SmtpEngine.Domain.Interfaces;
 namespace SmtpEngine.API.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/emails")]
 public sealed class EmailsController : ControllerBase
 {
@@ -83,6 +85,8 @@ public sealed class EmailsController : ControllerBase
         m.LastSmtpResponseMessage,
         m.CreatedAtUtc,
         m.AcceptedAtUtc,
+        m.Recipients.Select(r => new RecipientStatusDto(
+            r.Address, r.Type, r.DeliveryOutcome, r.SmtpResponseCode, r.SmtpResponseMessage)).ToList(),
         m.DeliveryAttempts.Select(a => new DeliveryAttemptDto(
             a.Id, a.AttemptNumber, a.StartedAtUtc, a.CompletedAtUtc, a.DurationMs,
             a.Outcome, a.ErrorCategory, a.SmtpResponseCode, a.SmtpResponseMessage, a.ErrorMessage)).ToList());

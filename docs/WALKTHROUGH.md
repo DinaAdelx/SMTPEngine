@@ -21,9 +21,10 @@ Update `ConnectionStrings.DefaultConnection` in both `appsettings.json` files:
 
 > **Note:** On startup, both `SmtpEngine.API` and `SmtpEngine.Worker` automatically run `await db.Database.MigrateAsync()`, which creates `SmtpEngineDb` and all tables if they do not exist yet.
 
-*(Optional)* Set an encryption master key for SMTP passwords at rest:
+Set your required encryption and JWT signing keys (at least 32 characters each):
 ```powershell
-$env:SMTP_ENGINE_MASTER_KEY="your-secret-encryption-key"
+$env:SMTP_ENGINE_MASTER_KEY="your-secret-encryption-key-32chars!"
+$env:JWT_SIGNING_KEY="your-secret-jwt-signing-key-32chars!"
 ```
 
 ---
@@ -40,6 +41,23 @@ $env:SMTP_ENGINE_MASTER_KEY="your-secret-encryption-key"
    ```powershell
    dotnet run --project src/SmtpEngine.Worker
    ```
+
+---
+
+## Step 2.5: Register & Authenticate (JWT)
+
+1. Call `POST /api/auth/register` with a strong password (min 8 chars, uppercase, lowercase, digit):
+   ```json
+   {
+     "email": "admin@example.com",
+     "fullName": "Admin User",
+     "password": "AdminPassword1!"
+   }
+   ```
+   *(The first registered user is automatically assigned the `Admin` role; subsequent users get `User`.)*
+2. Copy `accessToken` from the response (or from `POST /api/auth/login`).
+3. In Swagger UI, click **Authorize** (top right) and paste your `accessToken`.
+   *(To rotate an expired access token, call `POST /api/auth/refresh` with your `refreshToken`.)*
 
 ---
 

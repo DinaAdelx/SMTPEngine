@@ -36,7 +36,8 @@ public enum EmailDeliveryStatus
     /// Connection was lost after DATA payload was transmitted before receiving the final 250/4xx/5xx response.
     /// </summary>
     UnknownOutcome = 5,
-    DeadLettered = 6
+    DeadLettered = 6,
+    PartiallyAccepted = 7
 }
 
 public enum QueueItemStatus

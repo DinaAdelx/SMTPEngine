@@ -1,13 +1,23 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using SmtpEngine.Domain.Entities;
 using SmtpEngine.Domain.Enums;
 using SmtpEngine.Domain.Interfaces;
 
 namespace SmtpEngine.Infrastructure.Mime;
 
-public sealed class MimeMessageBuilder : IMimeMessageBuilder
+public sealed partial class MimeMessageBuilder : IMimeMessageBuilder
 {
+    private static readonly HashSet<string> ProtectedHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "From", "To", "Cc", "Bcc", "Subject", "Date", "Message-ID",
+        "MIME-Version", "Content-Type", "Content-Transfer-Encoding"
+    };
+
+    [GeneratedRegex(@"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")]
+    private static partial Regex HeaderNameRegex();
+
     public byte[] BuildMimeMessage(EmailMessage message)
     {
         ValidateNoCrlf(message.FromAddress, nameof(message.FromAddress));
@@ -16,19 +26,17 @@ public sealed class MimeMessageBuilder : IMimeMessageBuilder
 
         var sb = new StringBuilder(1024);
 
-        // Standard RFC 5322 Headers
-        sb.Append("Date: ").Append(DateTimeOffset.UtcNow.ToString("ddd, dd MMM yyyy HH:mm:ss +0000", System.Globalization.CultureInfo.InvariantCulture)).Append("\r\n");
-        sb.Append("Message-ID: <").Append(message.Id.ToString("N")).Append('@').Append(ExtractDomain(message.FromAddress)).Append(">\r\n");
-        sb.Append("From: ").Append(FormatAddress(message.FromAddress, message.FromDisplayName)).Append("\r\n");
+        AppendFoldedHeader(sb, "Date", DateTimeOffset.UtcNow.ToString("ddd, dd MMM yyyy HH:mm:ss +0000", System.Globalization.CultureInfo.InvariantCulture));
+        AppendFoldedHeader(sb, "Message-ID", $"<{message.Id:N}@{ExtractDomain(message.FromAddress)}>");
+        AppendFoldedHeader(sb, "From", FormatAddress(message.FromAddress, message.FromDisplayName));
 
         AppendRecipientsHeader(sb, "To", message.Recipients.Where(r => r.Type == RecipientType.To));
         AppendRecipientsHeader(sb, "Cc", message.Recipients.Where(r => r.Type == RecipientType.Cc));
         // BCC recipients are intentionally omitted from MIME headers (envelope-only).
 
-        sb.Append("Subject: ").Append(EncodeHeaderValue(message.Subject)).Append("\r\n");
+        AppendFoldedHeader(sb, "Subject", EncodeHeaderValue(message.Subject));
         sb.Append("MIME-Version: 1.0\r\n");
 
-        // Custom headers with CRLF injection protection
         if (!string.IsNullOrWhiteSpace(message.CustomHeadersJson))
         {
             var customHeaders = JsonSerializer.Deserialize<Dictionary<string, string>>(message.CustomHeadersJson);
@@ -38,10 +46,12 @@ public sealed class MimeMessageBuilder : IMimeMessageBuilder
                 {
                     ValidateNoCrlf(key, $"CustomHeaderKey:{key}");
                     ValidateNoCrlf(value, $"CustomHeaderValue:{key}");
-                    if (key.Contains(':'))
-                        throw new ArgumentException($"Invalid header name '{key}': contains colon.");
+                    if (!HeaderNameRegex().IsMatch(key))
+                        throw new ArgumentException($"Invalid header name '{key}'.");
+                    if (ProtectedHeaders.Contains(key))
+                        throw new ArgumentException($"Custom header '{key}' cannot override a protected structural header.");
 
-                    sb.Append(key).Append(": ").Append(EncodeHeaderValue(value)).Append("\r\n");
+                    AppendFoldedHeader(sb, key, EncodeHeaderValue(value));
                 }
             }
         }
@@ -146,8 +156,12 @@ public sealed class MimeMessageBuilder : IMimeMessageBuilder
         ValidateNoCrlf(att.FileName, nameof(att.FileName));
         ValidateNoCrlf(att.ContentType, nameof(att.ContentType));
 
-        var encodedFileName = EncodeHeaderValue(att.FileName);
-        sb.Append($"Content-Type: {att.ContentType}; name=\"{encodedFileName}\"\r\n");
+        var disposition = isInline ? "inline" : "attachment";
+        var encodedName = EncodeHeaderValue(att.FileName);
+        var escapedFallback = EscapeQuotedString(att.FileName.All(c => c is >= ' ' and <= '~') ? att.FileName : encodedName);
+        var rfc2231 = EncodeRfc2231Parameter("filename", att.FileName);
+
+        sb.Append($"Content-Type: {att.ContentType}; name=\"{escapedFallback}\"\r\n");
         sb.Append("Content-Transfer-Encoding: base64\r\n");
 
         if (isInline)
@@ -155,13 +169,9 @@ public sealed class MimeMessageBuilder : IMimeMessageBuilder
             var cid = string.IsNullOrWhiteSpace(att.ContentId) ? att.Id.ToString("N") : att.ContentId;
             ValidateNoCrlf(cid, nameof(att.ContentId));
             sb.Append($"Content-ID: <{cid}>\r\n");
-            sb.Append($"Content-Disposition: inline; filename=\"{encodedFileName}\"\r\n\r\n");
-        }
-        else
-        {
-            sb.Append($"Content-Disposition: attachment; filename=\"{encodedFileName}\"\r\n\r\n");
         }
 
+        sb.Append($"Content-Disposition: {disposition}; filename=\"{escapedFallback}\"; {rfc2231}\r\n\r\n");
         sb.Append(Convert.ToBase64String(att.Content, Base64FormattingOptions.InsertLineBreaks));
         sb.Append("\r\n");
     }
@@ -171,15 +181,15 @@ public sealed class MimeMessageBuilder : IMimeMessageBuilder
         var list = recipients.ToList();
         if (list.Count == 0) return;
 
-        sb.Append(headerName).Append(": ");
-        for (int i = 0; i < list.Count; i++)
+        var formatted = new List<string>(list.Count);
+        foreach (var r in list)
         {
-            if (i > 0) sb.Append(", ");
-            ValidateNoCrlf(list[i].Address, nameof(EmailRecipient.Address));
-            ValidateNoCrlf(list[i].DisplayName, nameof(EmailRecipient.DisplayName));
-            sb.Append(FormatAddress(list[i].Address, list[i].DisplayName));
+            ValidateNoCrlf(r.Address, nameof(EmailRecipient.Address));
+            ValidateNoCrlf(r.DisplayName, nameof(EmailRecipient.DisplayName));
+            formatted.Add(FormatAddress(r.Address, r.DisplayName));
         }
-        sb.Append("\r\n");
+
+        AppendFoldedHeader(sb, headerName, string.Join(", ", formatted));
     }
 
     private static string FormatAddress(string address, string? displayName)
@@ -187,11 +197,23 @@ public sealed class MimeMessageBuilder : IMimeMessageBuilder
         if (string.IsNullOrWhiteSpace(displayName))
             return $"<{address}>";
 
+        if (displayName.All(c => c >= 32 && c <= 126))
+        {
+            // Quote display name if it contains RFC 5322 specials
+            const string specials = "()<>@,;:\\\".[]";
+            if (displayName.Any(c => specials.Contains(c)))
+            {
+                return $"\"{EscapeQuotedString(displayName)}\" <{address}>";
+            }
+            return $"{displayName} <{address}>";
+        }
+
         return $"{EncodeHeaderValue(displayName)} <{address}>";
     }
 
     /// <summary>
-    /// Encodes non-ASCII header values using RFC 2047 Base64 UTF-8 encoded-word syntax.
+    /// Encodes non-ASCII header values using RFC 2047 Base64 UTF-8 encoded-word syntax,
+    /// splitting into multiple encoded-words so each stays within the 75-character limit.
     /// </summary>
     public static string EncodeHeaderValue(string value)
     {
@@ -200,8 +222,83 @@ public sealed class MimeMessageBuilder : IMimeMessageBuilder
         bool isAscii = value.All(c => c >= 32 && c <= 126);
         if (isAscii) return value;
 
+        const int maxBytesPerWord = 45; // 45 bytes -> 60 base64 chars + 12 wrapper chars = 72 <= 75
+        var words = new List<string>();
+        var current = new StringBuilder();
+        int currentByteCount = 0;
+
+        var enumerator = System.Globalization.StringInfo.GetTextElementEnumerator(value);
+        while (enumerator.MoveNext())
+        {
+            var element = enumerator.GetTextElement();
+            int elementBytes = Encoding.UTF8.GetByteCount(element);
+
+            if (currentByteCount + elementBytes > maxBytesPerWord && current.Length > 0)
+            {
+                words.Add($"=?UTF-8?B?{Convert.ToBase64String(Encoding.UTF8.GetBytes(current.ToString()))}?=");
+                current.Clear();
+                currentByteCount = 0;
+            }
+
+            current.Append(element);
+            currentByteCount += elementBytes;
+        }
+
+        if (current.Length > 0)
+        {
+            words.Add($"=?UTF-8?B?{Convert.ToBase64String(Encoding.UTF8.GetBytes(current.ToString()))}?=");
+        }
+
+        return string.Join(" ", words);
+    }
+
+    private static string EncodeRfc2231Parameter(string paramName, string value)
+    {
         var bytes = Encoding.UTF8.GetBytes(value);
-        return $"=?UTF-8?B?{Convert.ToBase64String(bytes)}?=";
+        var sb = new StringBuilder(bytes.Length * 3);
+        sb.Append(paramName).Append("*=UTF-8''");
+        foreach (byte b in bytes)
+        {
+            bool isAttrChar = (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b is (byte)'-' or (byte)'.' or (byte)'_';
+            if (isAttrChar)
+                sb.Append((char)b);
+            else
+                sb.Append('%').Append(b.ToString("X2"));
+        }
+        return sb.ToString();
+    }
+
+    private static string EscapeQuotedString(string value) =>
+        value.Replace("\\", "\\\\").Replace("\"", "\\\"");
+
+    private static void AppendFoldedHeader(StringBuilder sb, string name, string value)
+    {
+        const int maxLineLength = 78;
+        var full = $"{name}: {value}";
+        if (full.Length <= maxLineLength)
+        {
+            sb.Append(full).Append("\r\n");
+            return;
+        }
+
+        var parts = full.Split(' ');
+        var line = new StringBuilder(maxLineLength);
+        foreach (var part in parts)
+        {
+            if (line.Length > 0 && line.Length + 1 + part.Length > maxLineLength)
+            {
+                sb.Append(line).Append("\r\n");
+                line.Clear();
+                line.Append(' ').Append(part);
+            }
+            else
+            {
+                if (line.Length > 0) line.Append(' ');
+                line.Append(part);
+            }
+        }
+        if (line.Length > 0)
+            sb.Append(line).Append("\r\n");
     }
 
     private static string ExtractDomain(string email)

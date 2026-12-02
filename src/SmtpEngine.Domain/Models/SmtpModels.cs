@@ -24,8 +24,16 @@ public class SmtpCapabilities
     public long? MaxSizeBytes { get; set; }
     public bool SupportsPipelining { get; set; }
     public bool Supports8BitMime { get; set; }
+    public bool SupportsSmtpUtf8 { get; set; }
     public List<string> RawExtensions { get; set; } = new();
 }
+
+public record RecipientDeliveryResult(
+    string Address,
+    bool Accepted,
+    int? ResponseCode,
+    string? ResponseMessage,
+    SmtpErrorCategory ErrorCategory);
 
 public class SmtpDeliveryResult
 {
@@ -36,6 +44,7 @@ public class SmtpDeliveryResult
     public long DurationMs { get; set; }
     public string? ErrorMessage { get; set; }
     public string ProtocolTranscript { get; set; } = string.Empty;
+    public List<RecipientDeliveryResult> RecipientResults { get; set; } = new();
 }
 
 public class SmtpValidationResult

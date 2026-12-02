@@ -32,6 +32,10 @@ public class EmailRecipient
     public string Address { get; set; } = string.Empty;
     public string? DisplayName { get; set; }
     public RecipientType Type { get; set; } = RecipientType.To;
+    public EmailDeliveryStatus DeliveryOutcome { get; set; } = EmailDeliveryStatus.Queued;
+    public int? SmtpResponseCode { get; set; }
+    public string? SmtpResponseMessage { get; set; }
+    public DateTime? LastAttemptAtUtc { get; set; }
 
     public EmailMessage? EmailMessage { get; set; }
 }

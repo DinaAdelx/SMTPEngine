@@ -7,7 +7,6 @@ namespace SmtpEngine.Infrastructure.Persistence.Repositories;
 
 public sealed class EmailQueueRepository : IEmailQueue
 {
-    private static readonly SemaphoreSlim ClaimGate = new(1, 1);
     private readonly SmtpEngineDbContext _db;
 
     public EmailQueueRepository(SmtpEngineDbContext db)
@@ -40,94 +39,140 @@ public sealed class EmailQueueRepository : IEmailQueue
         TimeSpan lockDuration,
         CancellationToken ct = default)
     {
-        await ClaimGate.WaitAsync(ct);
-        try
-        {
-            var now = DateTime.UtcNow;
-            var candidates = await _db.EmailQueue
-                .Include(q => q.EmailMessage)
-                    .ThenInclude(m => m!.Recipients)
-                .Include(q => q.EmailMessage)
-                    .ThenInclude(m => m!.Attachments)
-                .Where(q =>
-                    (q.Status == QueueItemStatus.Pending || q.Status == QueueItemStatus.RetryScheduled ||
-                     (q.Status == QueueItemStatus.Processing && q.LockedUntilUtc != null && q.LockedUntilUtc < now))
-                    && q.NextAttemptAtUtc <= now)
-                .OrderBy(q => q.NextAttemptAtUtc)
-                .Take(batchSize)
-                .ToListAsync(ct);
+        var now = DateTime.UtcNow;
+        var candidates = await _db.EmailQueue
+            .Include(q => q.EmailMessage)
+                .ThenInclude(m => m!.Recipients)
+            .Include(q => q.EmailMessage)
+                .ThenInclude(m => m!.Attachments)
+            .Where(q =>
+                (q.Status == QueueItemStatus.Pending || q.Status == QueueItemStatus.RetryScheduled ||
+                 (q.Status == QueueItemStatus.Processing && q.LockedUntilUtc != null && q.LockedUntilUtc < now))
+                && q.NextAttemptAtUtc <= now)
+            .OrderBy(q => q.NextAttemptAtUtc)
+            .Take(batchSize)
+            .ToListAsync(ct);
 
-            var claimed = new List<EmailQueueItem>();
-            foreach (var item in candidates)
+        var claimed = new List<EmailQueueItem>();
+        foreach (var item in candidates)
+        {
+            var expectedVersion = item.VersionToken;
+            var newVersion = Guid.NewGuid();
+            var lockUntil = now.Add(lockDuration);
+
+            // Atomic database-level claim using optimistic concurrency token (safe across multiple instances/processes)
+            int updated = await _db.EmailQueue
+                .Where(q => q.Id == item.Id && q.VersionToken == expectedVersion)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(q => q.Status, QueueItemStatus.Processing)
+                    .SetProperty(q => q.LockedByWorkerId, workerId)
+                    .SetProperty(q => q.LockedUntilUtc, lockUntil)
+                    .SetProperty(q => q.VersionToken, newVersion)
+                    .SetProperty(q => q.UpdatedAtUtc, now), ct);
+
+            if (updated == 1)
             {
                 item.Status = QueueItemStatus.Processing;
                 item.LockedByWorkerId = workerId;
-                item.LockedUntilUtc = now.Add(lockDuration);
-                item.VersionToken = Guid.NewGuid();
+                item.LockedUntilUtc = lockUntil;
+                item.VersionToken = newVersion;
                 item.UpdatedAtUtc = now;
-
-                try
-                {
-                    await _db.SaveChangesAsync(ct);
-                    claimed.Add(item);
-                }
-                catch (DbUpdateConcurrencyException)
-                {
-                    // Another worker claimed this item concurrently; skip it safely.
-                    _db.Entry(item).State = EntityState.Detached;
-                }
+                _db.Entry(item).State = EntityState.Detached;
+                claimed.Add(item);
             }
+            else
+            {
+                _db.Entry(item).State = EntityState.Detached;
+            }
+        }
 
-            return claimed;
-        }
-        finally
-        {
-            ClaimGate.Release();
-        }
+        return claimed;
     }
 
-    public async Task MarkCompletedAsync(Guid queueItemId, CancellationToken ct = default)
+    public async Task<bool> MarkCompletedAsync(Guid queueItemId, string workerId, CancellationToken ct = default)
     {
-        var item = await _db.EmailQueue.FirstOrDefaultAsync(q => q.Id == queueItemId, ct);
-        if (item == null) return;
+        var now = DateTime.UtcNow;
+        var newVersion = Guid.NewGuid();
+        int updated = await _db.EmailQueue
+            .Where(q => q.Id == queueItemId && q.LockedByWorkerId == workerId && q.Status == QueueItemStatus.Processing)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(q => q.Status, QueueItemStatus.Completed)
+                .SetProperty(q => q.LockedByWorkerId, (string?)null)
+                .SetProperty(q => q.LockedUntilUtc, (DateTime?)null)
+                .SetProperty(q => q.VersionToken, newVersion)
+                .SetProperty(q => q.UpdatedAtUtc, now), ct);
 
-        item.Status = QueueItemStatus.Completed;
-        item.LockedByWorkerId = null;
-        item.LockedUntilUtc = null;
-        item.VersionToken = Guid.NewGuid();
-        item.UpdatedAtUtc = DateTime.UtcNow;
-        await _db.SaveChangesAsync(ct);
+        return updated == 1;
     }
 
-    public async Task ScheduleRetryAsync(Guid queueItemId, DateTime nextAttemptAtUtc, CancellationToken ct = default)
+    public async Task<bool> ScheduleRetryAsync(Guid queueItemId, string workerId, DateTime nextAttemptAtUtc, CancellationToken ct = default)
     {
-        var item = await _db.EmailQueue.FirstOrDefaultAsync(q => q.Id == queueItemId, ct);
-        if (item == null) return;
+        var now = DateTime.UtcNow;
+        var newVersion = Guid.NewGuid();
+        int updated = await _db.EmailQueue
+            .Where(q => q.Id == queueItemId && q.LockedByWorkerId == workerId && q.Status == QueueItemStatus.Processing)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(q => q.RetryCount, q => q.RetryCount + 1)
+                .SetProperty(q => q.Status, QueueItemStatus.RetryScheduled)
+                .SetProperty(q => q.NextAttemptAtUtc, nextAttemptAtUtc)
+                .SetProperty(q => q.LockedByWorkerId, (string?)null)
+                .SetProperty(q => q.LockedUntilUtc, (DateTime?)null)
+                .SetProperty(q => q.VersionToken, newVersion)
+                .SetProperty(q => q.UpdatedAtUtc, now), ct);
 
-        item.RetryCount += 1;
-        item.Status = QueueItemStatus.RetryScheduled;
-        item.NextAttemptAtUtc = nextAttemptAtUtc;
-        item.LockedByWorkerId = null;
-        item.LockedUntilUtc = null;
-        item.VersionToken = Guid.NewGuid();
-        item.UpdatedAtUtc = DateTime.UtcNow;
-        await _db.SaveChangesAsync(ct);
+        return updated == 1;
     }
 
-    public async Task MoveToDeadLetterAsync(Guid queueItemId, DeadLetterMessage deadLetter, CancellationToken ct = default)
+    public async Task<bool> MoveToDeadLetterAsync(Guid queueItemId, string workerId, DeadLetterMessage deadLetter, CancellationToken ct = default)
     {
-        var item = await _db.EmailQueue.FirstOrDefaultAsync(q => q.Id == queueItemId, ct);
-        if (item != null)
-        {
-            item.Status = QueueItemStatus.DeadLettered;
-            item.LockedByWorkerId = null;
-            item.LockedUntilUtc = null;
-            item.VersionToken = Guid.NewGuid();
-            item.UpdatedAtUtc = DateTime.UtcNow;
-        }
+        var now = DateTime.UtcNow;
+        var newVersion = Guid.NewGuid();
+        int updated = await _db.EmailQueue
+            .Where(q => q.Id == queueItemId && q.LockedByWorkerId == workerId && q.Status == QueueItemStatus.Processing)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(q => q.Status, QueueItemStatus.DeadLettered)
+                .SetProperty(q => q.LockedByWorkerId, (string?)null)
+                .SetProperty(q => q.LockedUntilUtc, (DateTime?)null)
+                .SetProperty(q => q.VersionToken, newVersion)
+                .SetProperty(q => q.UpdatedAtUtc, now), ct);
+
+        if (updated != 1)
+            return false;
 
         _db.DeadLetterMessages.Add(deadLetter);
         await _db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    public async Task<bool> ReleaseClaimAsync(Guid queueItemId, string workerId, DateTime? nextAttemptAtUtc = null, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var newVersion = Guid.NewGuid();
+        var nextAt = nextAttemptAtUtc ?? now;
+        int updated = await _db.EmailQueue
+            .Where(q => q.Id == queueItemId && q.LockedByWorkerId == workerId && q.Status == QueueItemStatus.Processing)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(q => q.Status, QueueItemStatus.Pending)
+                .SetProperty(q => q.NextAttemptAtUtc, nextAt)
+                .SetProperty(q => q.LockedByWorkerId, (string?)null)
+                .SetProperty(q => q.LockedUntilUtc, (DateTime?)null)
+                .SetProperty(q => q.VersionToken, newVersion)
+                .SetProperty(q => q.UpdatedAtUtc, now), ct);
+
+        return updated == 1;
+    }
+
+    public async Task<bool> RenewLeaseAsync(Guid queueItemId, string workerId, TimeSpan extension, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var newLockUntil = now.Add(extension);
+        int updated = await _db.EmailQueue
+            .Where(q => q.Id == queueItemId && q.LockedByWorkerId == workerId && q.Status == QueueItemStatus.Processing)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(q => q.LockedUntilUtc, newLockUntil)
+                .SetProperty(q => q.UpdatedAtUtc, now), ct);
+
+        return updated == 1;
     }
 
     public async Task<bool> ManualRetryAsync(Guid emailMessageId, CancellationToken ct = default)

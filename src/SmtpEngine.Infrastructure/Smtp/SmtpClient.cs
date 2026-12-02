@@ -67,10 +67,28 @@ public sealed class SmtpClient : ISmtpClient
                 };
             }
 
+            // Check SMTPUTF8 requirement for internationalized envelope addresses (RFC 6531)
+            bool requiresSmtpUtf8 = !IsAscii(envelopeFrom) || envelopeRecipients.Any(r => !IsAscii(r));
+            if (requiresSmtpUtf8 && !conn.Capabilities.SupportsSmtpUtf8)
+            {
+                return new SmtpDeliveryResult
+                {
+                    Outcome = EmailDeliveryStatus.Rejected,
+                    ErrorCategory = SmtpErrorCategory.Configuration,
+                    ErrorMessage = "Internationalized envelope addresses require SMTPUTF8 capability, which is not advertised by the server.",
+                    DurationMs = sw.ElapsedMilliseconds,
+                    ProtocolTranscript = string.Join("\n", transcript)
+                };
+            }
+
             // MAIL FROM
+            var mailFromCmd = requiresSmtpUtf8
+                ? $"MAIL FROM:<{envelopeFrom}> SMTPUTF8"
+                : $"MAIL FROM:<{envelopeFrom}>";
+
             var mailFromResp = await _commandExecutor.ExecuteAsync(
                 conn,
-                $"MAIL FROM:<{envelopeFrom}>",
+                mailFromCmd,
                 config.CommandTimeoutMs,
                 transcript: transcript,
                 ct: ct);
@@ -81,7 +99,8 @@ public sealed class SmtpClient : ISmtpClient
                 return BuildFailureResult(mailFromResp, sw.ElapsedMilliseconds, transcript);
             }
 
-            // RCPT TO
+            // RCPT TO (support partial acceptance)
+            var recipientResults = new List<RecipientDeliveryResult>();
             foreach (var recipient in envelopeRecipients)
             {
                 var rcptResp = await _commandExecutor.ExecuteAsync(
@@ -91,11 +110,35 @@ public sealed class SmtpClient : ISmtpClient
                     transcript: transcript,
                     ct: ct);
 
-                if (!rcptResp.IsPositiveCompletion)
+                var rcptMsg = string.Join(" ", rcptResp.Lines);
+                if (rcptResp.IsPositiveCompletion)
                 {
-                    await TryResetAsync(conn, config.CommandTimeoutMs, pooled, ct);
-                    return BuildFailureResult(rcptResp, sw.ElapsedMilliseconds, transcript);
+                    recipientResults.Add(new RecipientDeliveryResult(recipient, true, rcptResp.Code, rcptMsg, SmtpErrorCategory.None));
                 }
+                else
+                {
+                    var cat = SmtpResponseParser.ClassifyStatusCode(rcptResp.Code);
+                    recipientResults.Add(new RecipientDeliveryResult(recipient, false, rcptResp.Code, rcptMsg, cat));
+                }
+            }
+
+            int acceptedRcptCount = recipientResults.Count(r => r.Accepted);
+            if (acceptedRcptCount == 0)
+            {
+                await TryResetAsync(conn, config.CommandTimeoutMs, pooled, ct);
+                var firstFailure = recipientResults.First();
+                var anyTransient = recipientResults.Any(r => r.ErrorCategory == SmtpErrorCategory.Transient);
+                return new SmtpDeliveryResult
+                {
+                    Outcome = anyTransient ? EmailDeliveryStatus.Failed : EmailDeliveryStatus.Rejected,
+                    ErrorCategory = anyTransient ? SmtpErrorCategory.Transient : firstFailure.ErrorCategory,
+                    ResponseCode = firstFailure.ResponseCode,
+                    ResponseMessage = firstFailure.ResponseMessage,
+                    ErrorMessage = $"All recipients rejected. First error: SMTP {firstFailure.ResponseCode}: {firstFailure.ResponseMessage}",
+                    DurationMs = sw.ElapsedMilliseconds,
+                    ProtocolTranscript = string.Join("\n", transcript),
+                    RecipientResults = recipientResults
+                };
             }
 
             // DATA
@@ -109,7 +152,9 @@ public sealed class SmtpClient : ISmtpClient
             if (dataResp.Code != 354)
             {
                 await TryResetAsync(conn, config.CommandTimeoutMs, pooled, ct);
-                return BuildFailureResult(dataResp, sw.ElapsedMilliseconds, transcript);
+                var res = BuildFailureResult(dataResp, sw.ElapsedMilliseconds, transcript);
+                res.RecipientResults = recipientResults;
+                return res;
             }
 
             // Dot-stuff message and append CRLF.CRLF
@@ -127,18 +172,22 @@ public sealed class SmtpClient : ISmtpClient
 
             if (finalResp.IsPositiveCompletion)
             {
+                bool allAccepted = acceptedRcptCount == recipientResults.Count;
                 return new SmtpDeliveryResult
                 {
-                    Outcome = EmailDeliveryStatus.AcceptedByServer,
+                    Outcome = allAccepted ? EmailDeliveryStatus.AcceptedByServer : EmailDeliveryStatus.PartiallyAccepted,
                     ErrorCategory = SmtpErrorCategory.None,
                     ResponseCode = finalResp.Code,
                     ResponseMessage = string.Join(" ", finalResp.Lines),
                     DurationMs = sw.ElapsedMilliseconds,
-                    ProtocolTranscript = string.Join("\n", transcript)
+                    ProtocolTranscript = string.Join("\n", transcript),
+                    RecipientResults = recipientResults
                 };
             }
 
-            return BuildFailureResult(finalResp, sw.ElapsedMilliseconds, transcript);
+            var failResult = BuildFailureResult(finalResp, sw.ElapsedMilliseconds, transcript);
+            failResult.RecipientResults = recipientResults;
+            return failResult;
         }
         catch (SmtpProtocolException ex)
         {
@@ -310,4 +359,6 @@ public sealed class SmtpClient : ISmtpClient
         output.Write(".\r\n"u8);
         return output.ToArray();
     }
+
+    private static bool IsAscii(string value) => value.All(c => c <= 127);
 }

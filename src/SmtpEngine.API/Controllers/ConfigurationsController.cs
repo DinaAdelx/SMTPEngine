@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SmtpEngine.API.Contracts;
 using SmtpEngine.Application.Services;
@@ -8,6 +9,7 @@ using SmtpEngine.Domain.Models;
 namespace SmtpEngine.API.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/configurations")]
 public sealed class ConfigurationsController : ControllerBase
 {
@@ -35,6 +37,7 @@ public sealed class ConfigurationsController : ControllerBase
     }
 
     [HttpPost]
+    [Authorize(Roles = "Admin")]
     public async Task<ActionResult<SmtpConfigResponse>> Create([FromBody] CreateSmtpConfigRequest req, CancellationToken ct)
     {
         var entity = new SmtpConfiguration
@@ -60,6 +63,7 @@ public sealed class ConfigurationsController : ControllerBase
     }
 
     [HttpPut("{id:guid}")]
+    [Authorize(Roles = "Admin")]
     public async Task<ActionResult<SmtpConfigResponse>> Update(Guid id, [FromBody] CreateSmtpConfigRequest req, CancellationToken ct)
     {
         var existing = await _configService.GetByIdAsync(id, ct);
@@ -85,6 +89,7 @@ public sealed class ConfigurationsController : ControllerBase
     }
 
     [HttpDelete("{id:guid}")]
+    [Authorize(Roles = "Admin")]
     public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
     {
         await _configService.DeleteAsync(id, ct);

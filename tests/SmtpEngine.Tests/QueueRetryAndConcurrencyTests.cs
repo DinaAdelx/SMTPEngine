@@ -398,7 +398,7 @@ public class QueueRetryAndConcurrencyTests
         Assert.True(sw.ElapsedMilliseconds < 15000, $"50 emails took {sw.ElapsedMilliseconds}ms");
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task RealSmtpProvider_WhenConfiguredViaEnvironment_DeliversEmail()
     {
         var host = Environment.GetEnvironmentVariable("SMTP_TEST_HOST");
@@ -407,11 +407,9 @@ public class QueueRetryAndConcurrencyTests
         var pass = Environment.GetEnvironmentVariable("SMTP_TEST_PASS");
         var to = Environment.GetEnvironmentVariable("SMTP_TEST_TO");
 
-        if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(to))
-        {
-            // Not configured in this environment; skip gracefully.
-            return;
-        }
+        Skip.If(
+            string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(to),
+            "SMTP_TEST_HOST and SMTP_TEST_TO environment variables are not configured.");
 
         int port = int.TryParse(portStr, out var p) ? p : 587;
         await using var env = new TestEnvironment();

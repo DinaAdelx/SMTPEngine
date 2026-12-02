@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SmtpEngine.Domain.Enums;
 using SmtpEngine.Domain.Interfaces;
@@ -5,6 +6,7 @@ using SmtpEngine.Domain.Interfaces;
 namespace SmtpEngine.API.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api")]
 public sealed class QueueController : ControllerBase
 {

@@ -1,12 +1,13 @@
 # Security Implementation
 
 1. **TLS Certificate Validation**:
-   - `TcpSmtpConnection` uses `SslStream` with `SslProtocols.Tls12 | SslProtocols.Tls13`.
+   - `TcpSmtpConnection` uses `SslStream` with `SslProtocols.Tls12 | SslProtocols.Tls13` and defaults to `X509RevocationMode.Online` (configurable via `SmtpConnectionPoolOptions.CertificateRevocationMode`).
    - Production defaults to strict OS X.509 chain & hostname validation (`certValidator = null`). Validation is never disabled to make a connection work.
-   - `SmtpAuthenticator` verifies `connection.IsTlsActive` before transmitting credentials whenever `TlsMode != None`.
+   - `SmtpAuthenticator` refuses `AUTH PLAIN` and `AUTH LOGIN` whenever `!connection.IsTlsActive` (unless explicitly opted in via `allowInsecurePlaintextAuth`, which is `false` by default).
 
 2. **Credential Encryption at Rest**:
-   - `AesGcmCredentialProtector` encrypts SMTP passwords using **AES-256-GCM** with a 256-bit key derived from `SMTP_ENGINE_MASTER_KEY` and a fresh 96-bit random nonce per encryption.
+   - `AesGcmCredentialProtector` encrypts SMTP passwords using **AES-256-GCM** (`v2:<keyId>:<base64(nonce+tag+ciphertext)>`) with key versioning for rotation and a fresh 96-bit random nonce per encryption.
+   - **Fail-closed initialization**: No hardcoded fallback key exists. Startup fails with `InvalidOperationException` if `SMTP_ENGINE_MASTER_KEY` / `Encryption:MasterKey` is not configured.
    - API responses (`SmtpConfigResponse`) expose `HasPassword: bool` and never return plaintext or encrypted passwords.
 
 3. **Zero Credential Exposure in Logs**:
