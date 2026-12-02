@@ -43,8 +43,8 @@ public interface IEmailQueue
     Task<bool> RenewLeaseAsync(Guid queueItemId, string workerId, TimeSpan extension, CancellationToken ct = default);
     Task<bool> ManualRetryAsync(Guid emailMessageId, CancellationToken ct = default);
     Task<bool> CancelAsync(Guid emailMessageId, CancellationToken ct = default);
-    Task<IReadOnlyList<EmailQueueItem>> GetQueueItemsAsync(QueueItemStatus? status = null, int take = 100, CancellationToken ct = default);
-    Task<IReadOnlyList<DeadLetterMessage>> GetDeadLetterMessagesAsync(int take = 100, CancellationToken ct = default);
+    Task<IReadOnlyList<EmailQueueItem>> GetQueueItemsAsync(QueueItemStatus? status = null, Guid? ownerUserId = null, int take = 100, CancellationToken ct = default);
+    Task<IReadOnlyList<DeadLetterMessage>> GetDeadLetterMessagesAsync(Guid? ownerUserId = null, int take = 100, CancellationToken ct = default);
 }
 
 public interface IEmailDeliveryService

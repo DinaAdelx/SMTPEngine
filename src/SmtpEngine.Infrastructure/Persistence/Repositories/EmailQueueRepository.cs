@@ -22,6 +22,7 @@ public sealed class EmailQueueRepository : IEmailQueue
 
         var queueItem = new EmailQueueItem
         {
+            OwnerUserId = message.OwnerUserId,
             EmailMessageId = message.Id,
             SmtpConfigurationId = smtpConfigurationId,
             Status = QueueItemStatus.Pending,
@@ -261,19 +262,29 @@ public sealed class EmailQueueRepository : IEmailQueue
         return true;
     }
 
-    public async Task<IReadOnlyList<EmailQueueItem>> GetQueueItemsAsync(QueueItemStatus? status = null, int take = 100, CancellationToken ct = default)
+    public async Task<IReadOnlyList<EmailQueueItem>> GetQueueItemsAsync(QueueItemStatus? status = null, Guid? ownerUserId = null, int take = 100, CancellationToken ct = default)
     {
         var query = _db.EmailQueue.AsQueryable();
         if (status.HasValue)
             query = query.Where(q => q.Status == status.Value);
+        if (ownerUserId.HasValue)
+            query = query.Where(q => q.OwnerUserId == ownerUserId.Value);
 
         return await query.OrderByDescending(q => q.CreatedAtUtc).Take(take).ToListAsync(ct);
     }
 
-    public async Task<IReadOnlyList<DeadLetterMessage>> GetDeadLetterMessagesAsync(int take = 100, CancellationToken ct = default) =>
-        await _db.DeadLetterMessages
+    public async Task<IReadOnlyList<DeadLetterMessage>> GetDeadLetterMessagesAsync(Guid? ownerUserId = null, int take = 100, CancellationToken ct = default)
+    {
+        var query = _db.DeadLetterMessages
             .Include(d => d.EmailMessage)
+            .AsQueryable();
+
+        if (ownerUserId.HasValue)
+            query = query.Where(d => d.OwnerUserId == ownerUserId.Value);
+
+        return await query
             .OrderByDescending(d => d.MovedToDeadLetterAtUtc)
             .Take(take)
             .ToListAsync(ct);
+    }
 }

@@ -42,9 +42,9 @@ public class AuthAndJwtTests : IClassFixture<AuthAndJwtTests.ApiTestFactory>
             "weak@example.com", "Weak User", "short"));
         Assert.Equal(HttpStatusCode.BadRequest, weakResp.StatusCode);
 
-        // 2. First user gets Admin role
-        var regAdmin = await client.PostAsJsonAsync("/api/auth/register", new RegisterRequest(
-            "admin@example.com", "Admin User", "AdminPass123!"));
+        // 2. Bootstrap initial Admin via one-time bootstrap-admin endpoint
+        var regAdmin = await client.PostAsJsonAsync("/api/auth/bootstrap-admin", new BootstrapAdminRequest(
+            "admin@example.com", "Admin User", "AdminPass123!", "Test-Bootstrap-Token-123!"));
         Assert.Equal(HttpStatusCode.OK, regAdmin.StatusCode);
         var adminAuth = await regAdmin.Content.ReadFromJsonAsync<AuthResponse>();
         Assert.NotNull(adminAuth);
@@ -128,7 +128,8 @@ public class AuthAndJwtTests : IClassFixture<AuthAndJwtTests.ApiTestFactory>
                     ["Encryption:MasterKey"] = "Test-Master-Key-At-Least-32-Bytes!!",
                     ["Jwt:Key"] = "Test-Jwt-Signing-Key-At-Least-32-Bytes-Long!!",
                     ["Jwt:Issuer"] = "SmtpEngine",
-                    ["Jwt:Audience"] = "SmtpEngine.Clients"
+                    ["Jwt:Audience"] = "SmtpEngine.Clients",
+                    ["Auth:BootstrapToken"] = "Test-Bootstrap-Token-123!"
                 });
             });
 

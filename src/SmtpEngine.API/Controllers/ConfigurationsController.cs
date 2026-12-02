@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SmtpEngine.API.Contracts;
+using SmtpEngine.API.Security;
 using SmtpEngine.Application.Services;
 using SmtpEngine.Domain.Entities;
 using SmtpEngine.Domain.Interfaces;
@@ -26,6 +27,11 @@ public sealed class ConfigurationsController : ControllerBase
     public async Task<ActionResult<IReadOnlyList<SmtpConfigResponse>>> GetAll(CancellationToken ct)
     {
         var list = await _configService.GetAllAsync(ct);
+        if (!User.IsPrivilegedOperator())
+        {
+            var userId = User.GetUserId();
+            list = list.Where(c => c.OwnerUserId == null || c.OwnerUserId == userId).ToList();
+        }
         return Ok(list.Select(Map).ToList());
     }
 
@@ -33,7 +39,11 @@ public sealed class ConfigurationsController : ControllerBase
     public async Task<ActionResult<SmtpConfigResponse>> GetById(Guid id, CancellationToken ct)
     {
         var cfg = await _configService.GetByIdAsync(id, ct);
-        return cfg == null ? NotFound() : Ok(Map(cfg));
+        if (cfg == null) return NotFound();
+        if (!User.IsPrivilegedOperator() && cfg.OwnerUserId != null && cfg.OwnerUserId != User.GetUserId())
+            return NotFound();
+
+        return Ok(Map(cfg));
     }
 
     [HttpPost]
@@ -97,6 +107,7 @@ public sealed class ConfigurationsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/validate")]
+    [Authorize(Roles = "Admin,Operator")]
     public async Task<ActionResult<SmtpValidationResult>> Validate(Guid id, CancellationToken ct)
     {
         var result = await _deliveryService.ValidateSmtpConfigurationAsync(id, ct);

@@ -108,6 +108,33 @@ erDiagram
         string Details
         datetime CreatedAtUtc
     }
+
+    Users {
+        guid Id PK
+        string NormalizedEmail UK
+        string FullName
+        string PasswordHash
+        string Role
+        bool IsActive
+        int FailedLoginAttempts
+        datetime LockoutEndUtc
+    }
+
+    RefreshTokens {
+        guid Id PK
+        guid UserId FK
+        string TokenHash UK
+        datetime ExpiresAtUtc
+        datetime RevokedAtUtc
+        string ReplacedByTokenHash
+    }
+
+    RateLimitBuckets {
+        guid Id PK
+        guid SmtpConfigurationId
+        datetime WindowMinuteUtc
+        int RequestCount
+    }
 ```
 
 ## Key Database Decisions

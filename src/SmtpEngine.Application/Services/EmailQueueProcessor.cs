@@ -37,29 +37,43 @@ public sealed class EmailQueueProcessor
         CancellationToken ct = default)
     {
         var leaseDuration = lockDuration ?? TimeSpan.FromMinutes(2);
-        var items = await _queue.ClaimBatchAsync(workerId, batchSize, leaseDuration, ct);
-        if (items.Count == 0)
-            return 0;
+        int processedCount = 0;
 
-        foreach (var item in items)
+        // Claim 1 item at a time immediately before processing so no item sits idle in a batch losing its lease.
+        for (int i = 0; i < batchSize && !ct.IsCancellationRequested; i++)
         {
-            if (ct.IsCancellationRequested)
-            {
-                await _queue.ReleaseClaimAsync(item.Id, workerId, ct: CancellationToken.None);
-                continue;
-            }
+            var claimed = await _queue.ClaimBatchAsync(workerId, batchSize: 1, leaseDuration, ct);
+            if (claimed.Count == 0)
+                break;
+
+            processedCount += 1;
+            var item = claimed[0];
 
             var message = item.EmailMessage ?? await _deliveryRepo.GetByIdAsync(item.EmailMessageId, ct);
             if (message == null)
             {
-                await _queue.MarkCompletedAsync(item.Id, workerId, ct);
+                await EnsureTransitionAsync(
+                    await _queue.MarkCompletedAsync(item.Id, workerId, ct),
+                    "MarkCompleted", item.Id, item.EmailMessageId, workerId, ct);
                 continue;
             }
 
             if (message.Status == EmailDeliveryStatus.AcceptedByServer)
             {
                 _logger.LogInformation("Message {MessageId} already accepted by server; marking queue item {QueueItemId} completed.", message.Id, item.Id);
-                await _queue.MarkCompletedAsync(item.Id, workerId, ct);
+                await EnsureTransitionAsync(
+                    await _queue.MarkCompletedAsync(item.Id, workerId, ct),
+                    "MarkCompleted", item.Id, message.Id, workerId, ct);
+                continue;
+            }
+
+            if (message.Status == EmailDeliveryStatus.UnknownOutcome)
+            {
+                await MoveToDlqAsync(
+                    item, workerId, message,
+                    "Previously persisted UnknownOutcome; requires manual review.",
+                    SmtpErrorCategory.UnknownOutcome, message.LastSmtpResponseCode, message.LastSmtpResponseMessage,
+                    CancellationToken.None);
                 continue;
             }
 
@@ -70,21 +84,36 @@ public sealed class EmailQueueProcessor
                 continue;
             }
 
-            using var renewalCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var renewalTask = RunLeaseRenewalLoopAsync(item.Id, workerId, leaseDuration, renewalCts.Token);
+            using var itemCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var leaseLost = false;
+            var renewalTask = RunLeaseRenewalLoopAsync(
+                item.Id, workerId, leaseDuration,
+                onLeaseLost: () =>
+                {
+                    leaseLost = true;
+                    itemCts.Cancel();
+                },
+                itemCts.Token);
 
             try
             {
                 var attemptNumber = item.RetryCount + 1;
-                var result = await _deliveryService.ExecuteDeliveryAttemptAsync(message, config, attemptNumber, ct);
+                var result = await _deliveryService.ExecuteDeliveryAttemptAsync(message, config, attemptNumber, itemCts.Token);
+
+                if (leaseLost)
+                {
+                    _logger.LogWarning("Worker {WorkerId} lost lease ownership for queue item {QueueItemId}; aborting state transition.", workerId, item.Id);
+                    continue;
+                }
 
                 if (result.Outcome == EmailDeliveryStatus.AcceptedByServer)
                 {
-                    await _queue.MarkCompletedAsync(item.Id, workerId, ct);
+                    await EnsureTransitionAsync(
+                        await _queue.MarkCompletedAsync(item.Id, workerId, CancellationToken.None),
+                        "MarkCompleted", item.Id, message.Id, workerId, CancellationToken.None);
                 }
                 else if (result.Outcome == EmailDeliveryStatus.PartiallyAccepted)
                 {
-                    // Retry ONLY if any remaining unaccepted recipients had a transient/network error
                     var hasRetryableRecipients = result.RecipientResults.Any(r =>
                         !r.Accepted && r.ErrorCategory is SmtpErrorCategory.Transient or SmtpErrorCategory.Network);
 
@@ -95,19 +124,18 @@ public sealed class EmailQueueProcessor
                         _logger.LogWarning(
                             "Partial acceptance for message {MessageId} (attempt {Attempt}/{MaxRetries}): retrying remaining transient recipients at {NextAttempt}.",
                             message.Id, attemptNumber, item.MaxRetries + 1, nextAttemptAt);
-                        await _queue.ScheduleRetryAsync(item.Id, workerId, nextAttemptAt, ct);
+
+                        await EnsureTransitionAsync(
+                            await _queue.ScheduleRetryAsync(item.Id, workerId, nextAttemptAt, CancellationToken.None),
+                            "ScheduleRetry", item.Id, message.Id, workerId, CancellationToken.None);
                     }
                     else
                     {
                         await MoveToDlqAsync(
-                            item,
-                            workerId,
-                            message,
+                            item, workerId, message,
                             "Partially accepted: remaining recipients failed permanently or retries exhausted.",
-                            SmtpErrorCategory.Permanent,
-                            result.ResponseCode,
-                            result.ResponseMessage,
-                            ct);
+                            SmtpErrorCategory.Permanent, result.ResponseCode, result.ResponseMessage,
+                            CancellationToken.None);
                     }
                 }
                 else if (_retryPolicy.ShouldRetry(result.ErrorCategory, item.RetryCount, item.MaxRetries))
@@ -117,43 +145,86 @@ public sealed class EmailQueueProcessor
                     _logger.LogWarning(
                         "Transient failure for message {MessageId} (attempt {Attempt}/{MaxRetries}): {Error}. Scheduling retry at {NextAttempt}.",
                         message.Id, attemptNumber, item.MaxRetries + 1, result.ErrorMessage, nextAttemptAt);
-                    await _queue.ScheduleRetryAsync(item.Id, workerId, nextAttemptAt, ct);
+
+                    await EnsureTransitionAsync(
+                        await _queue.ScheduleRetryAsync(item.Id, workerId, nextAttemptAt, CancellationToken.None),
+                        "ScheduleRetry", item.Id, message.Id, workerId, CancellationToken.None);
                 }
                 else
                 {
                     await MoveToDlqAsync(
-                        item,
-                        workerId,
-                        message,
+                        item, workerId, message,
                         result.ErrorMessage ?? "Delivery failed permanently or retries exhausted.",
-                        result.ErrorCategory,
-                        result.ResponseCode,
-                        result.ResponseMessage,
+                        result.ErrorCategory, result.ResponseCode, result.ResponseMessage,
                         CancellationToken.None);
                 }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (itemCts.IsCancellationRequested)
             {
-                await _queue.ReleaseClaimAsync(item.Id, workerId, ct: CancellationToken.None);
+                if (leaseLost)
+                {
+                    _logger.LogWarning("Aborted processing queue item {QueueItemId} because worker {WorkerId} lost lease ownership.", item.Id, workerId);
+                }
+                else if (message.Status != EmailDeliveryStatus.UnknownOutcome)
+                {
+                    await EnsureTransitionAsync(
+                        await _queue.ReleaseClaimAsync(item.Id, workerId, ct: CancellationToken.None),
+                        "ReleaseClaim", item.Id, message.Id, workerId, CancellationToken.None);
+                }
             }
             finally
             {
-                renewalCts.Cancel();
+                itemCts.Cancel();
                 try { await renewalTask; } catch { /* expected on cancellation */ }
             }
         }
 
-        return items.Count;
+        return processedCount;
     }
 
-    private async Task RunLeaseRenewalLoopAsync(Guid queueItemId, string workerId, TimeSpan leaseDuration, CancellationToken ct)
+    private async Task RunLeaseRenewalLoopAsync(
+        Guid queueItemId,
+        string workerId,
+        TimeSpan leaseDuration,
+        Action onLeaseLost,
+        CancellationToken ct)
     {
         var interval = TimeSpan.FromMilliseconds(Math.Max(50, leaseDuration.TotalMilliseconds / 3.0));
         while (!ct.IsCancellationRequested)
         {
             await Task.Delay(interval, ct);
-            await _queue.RenewLeaseAsync(queueItemId, workerId, leaseDuration, ct);
+            bool renewed = await _queue.RenewLeaseAsync(queueItemId, workerId, leaseDuration, ct);
+            if (!renewed)
+            {
+                _logger.LogWarning("Lease renewal failed for queue item {QueueItemId} (worker {WorkerId}). Ownership lost.", queueItemId, workerId);
+                onLeaseLost();
+                break;
+            }
         }
+    }
+
+    private async Task EnsureTransitionAsync(
+        bool succeeded,
+        string operation,
+        Guid queueItemId,
+        Guid messageId,
+        string workerId,
+        CancellationToken ct)
+    {
+        if (succeeded) return;
+
+        _logger.LogError(
+            "Queue state transition '{Operation}' failed for queue item {QueueItemId} (message {MessageId}, worker {WorkerId}). Worker may have lost ownership.",
+            operation, queueItemId, messageId, workerId);
+
+        await _deliveryRepo.AddAuditLogAsync(new EmailAuditLog
+        {
+            EventType = "QueueStateTransitionFailed",
+            EntityType = nameof(EmailQueueItem),
+            EntityId = queueItemId.ToString(),
+            Actor = workerId,
+            Details = $"Transition '{operation}' failed for message {messageId}."
+        }, ct);
     }
 
     private async Task MoveToDlqAsync(
@@ -168,6 +239,7 @@ public sealed class EmailQueueProcessor
     {
         var dlq = new DeadLetterMessage
         {
+            OwnerUserId = message.OwnerUserId,
             EmailMessageId = message.Id,
             SmtpConfigurationId = item.SmtpConfigurationId,
             FailureReason = reason,
@@ -178,7 +250,12 @@ public sealed class EmailQueueProcessor
             MovedToDeadLetterAtUtc = DateTime.UtcNow
         };
 
-        await _queue.MoveToDeadLetterAsync(item.Id, workerId, dlq, ct);
+        bool moved = await _queue.MoveToDeadLetterAsync(item.Id, workerId, dlq, ct);
+        if (!moved)
+        {
+            await EnsureTransitionAsync(false, "MoveToDeadLetter", item.Id, message.Id, workerId, ct);
+            return;
+        }
 
         if (message.Status is not (EmailDeliveryStatus.UnknownOutcome or EmailDeliveryStatus.PartiallyAccepted))
         {

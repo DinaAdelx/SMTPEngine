@@ -9,7 +9,7 @@ using SmtpEngine.Infrastructure.Persistence;
 namespace SmtpEngine.API.Controllers;
 
 [ApiController]
-[Authorize]
+[Authorize(Roles = "Admin,Operator")]
 [Route("api/monitoring")]
 public sealed class MonitoringController : ControllerBase
 {

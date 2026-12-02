@@ -117,6 +117,10 @@ public record MonitoringSummaryResponse(
 
 public record RegisterRequest(string Email, string FullName, string Password);
 
+public record BootstrapAdminRequest(string Email, string FullName, string Password, string BootstrapToken);
+
+public record ChangeRoleRequest(string Role);
+
 public record LoginRequest(string Email, string Password);
 
 public record RefreshTokenRequest(string RefreshToken);

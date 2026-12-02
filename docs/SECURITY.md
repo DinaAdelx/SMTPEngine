@@ -21,4 +21,10 @@
    - `SlidingWindowRateLimiter` enforces per-configuration emails-per-minute limits.
 
 6. **Audit Logging**:
-   - `EmailAuditLogs` records configuration changes, validations, email submissions, delivery attempts, and DLQ transitions.
+   - `EmailAuditLogs` records configuration changes, validations, email submissions, delivery attempts, DLQ transitions, user registrations, logins, lockouts, role changes, and queue state-transition failures.
+
+7. **API Authentication, Ownership & Input Limits**:
+   - **JWT Bearer Authentication**: HMAC-SHA256 access tokens (15-min expiry, `ClockSkew = TimeSpan.Zero`) with PBKDF2-HMAC-SHA256 password hashing (100,000 iterations), 5-attempt account lockout, and SHA-256-hashed rotating refresh tokens with reuse revocation. Fail-closed if `Jwt:Key` / `JWT_SIGNING_KEY` (< 32 bytes) is missing.
+   - **Safe Admin Provisioning**: Public `/api/auth/register` always creates `User` accounts. Initial `Admin` creation uses one-time `/api/auth/bootstrap-admin` protected by `Auth:BootstrapToken` / `AUTH_BOOTSTRAP_TOKEN` and an atomic `Serializable` transaction.
+   - **Resource Ownership & Roles**: `OwnerUserId` isolates emails, queue items, DLQ records, and configurations per user; operational queue/monitoring endpoints require `Admin` or `Operator`.
+   - **Request & Payload Limits**: 30 MB Kestrel body cap, 1 MB body text cap, 10 attachments max (10 MB each / 20 MB total), 100 recipients max, 100-message bulk cap, path-traversal filename checks, MIME type validation, endpoint rate limiting (`auth-policy`, `send-policy`), and `ProblemDetails` error responses.

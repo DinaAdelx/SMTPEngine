@@ -44,17 +44,18 @@ $env:JWT_SIGNING_KEY="your-secret-jwt-signing-key-32chars!"
 
 ---
 
-## Step 2.5: Register & Authenticate (JWT)
+## Step 2.5: Provision Admin & Authenticate (JWT)
 
-1. Call `POST /api/auth/register` with a strong password (min 8 chars, uppercase, lowercase, digit):
+1. *(First-time setup only)* Set `Auth:BootstrapToken` (or `$env:AUTH_BOOTSTRAP_TOKEN`) and call `POST /api/auth/bootstrap-admin`:
    ```json
    {
      "email": "admin@example.com",
      "fullName": "Admin User",
-     "password": "AdminPassword1!"
+     "password": "AdminPassword1!",
+     "bootstrapToken": "your-bootstrap-token"
    }
    ```
-   *(The first registered user is automatically assigned the `Admin` role; subsequent users get `User`.)*
+   *(Public `POST /api/auth/register` always creates standard `User` accounts. Once an `Admin` exists, `bootstrap-admin` is permanently disabled.)*
 2. Copy `accessToken` from the response (or from `POST /api/auth/login`).
 3. In Swagger UI, click **Authorize** (top right) and paste your `accessToken`.
    *(To rotate an expired access token, call `POST /api/auth/refresh` with your `refreshToken`.)*

@@ -5,6 +5,7 @@ namespace SmtpEngine.Domain.Entities;
 public class SmtpConfiguration
 {
     public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid? OwnerUserId { get; set; }
     public string Name { get; set; } = string.Empty;
     public string Host { get; set; } = string.Empty;
     public int Port { get; set; } = 587;

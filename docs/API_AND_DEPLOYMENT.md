@@ -2,7 +2,16 @@
 
 ## REST API Endpoints (`SmtpEngine.API`)
 
-### SMTP Configurations
+### Authentication & Users (`/api/auth`)
+- `POST /api/auth/bootstrap-admin` — One-time initial `Admin` provisioning (requires `Auth:BootstrapToken` / `AUTH_BOOTSTRAP_TOKEN`).
+- `POST /api/auth/register` — Public user registration (always creates `User` role; can be disabled via `Auth:AllowPublicRegistration=false`).
+- `POST /api/auth/login` — Authenticate and receive JWT access token + rotating refresh token (5-attempt lockout).
+- `POST /api/auth/refresh` — Rotate refresh token (revokes token family on reuse).
+- `POST /api/auth/logout` — Revoke refresh token (`[Authorize]`).
+- `GET /api/auth/me` — Current authenticated user claims (`[Authorize]`).
+- `POST /api/auth/users/{userId}/role` — Change user role (`Admin`, `Operator`, `User`; requires `Admin`).
+
+### SMTP Configurations (`/api/configurations`, `[Authorize]`)
 - `GET /api/configurations` — List all configurations (passwords omitted).
 - `GET /api/configurations/{id}` — Get configuration details.
 - `POST /api/configurations` — Create a new SMTP configuration (encrypts password at rest).

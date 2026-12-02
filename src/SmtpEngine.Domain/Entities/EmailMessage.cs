@@ -5,6 +5,7 @@ namespace SmtpEngine.Domain.Entities;
 public class EmailMessage
 {
     public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid? OwnerUserId { get; set; }
     public string? IdempotencyKey { get; set; }
     public Guid? SmtpConfigurationId { get; set; }
     public string FromAddress { get; set; } = string.Empty;

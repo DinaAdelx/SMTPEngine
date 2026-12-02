@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using SmtpEngine.API.Security;
 using SmtpEngine.Domain.Enums;
 using SmtpEngine.Domain.Interfaces;
 
@@ -20,11 +21,13 @@ public sealed class QueueController : ControllerBase
     [HttpGet("queue")]
     public async Task<IActionResult> GetQueue([FromQuery] QueueItemStatus? status, [FromQuery] int take = 100, CancellationToken ct = default)
     {
-        var items = await _queue.GetQueueItemsAsync(status, take, ct);
+        Guid? ownerFilter = User.IsPrivilegedOperator() ? null : User.GetUserId();
+        var items = await _queue.GetQueueItemsAsync(status, ownerFilter, take, ct);
         return Ok(items);
     }
 
     [HttpPost("queue/{messageId:guid}/retry")]
+    [Authorize(Roles = "Admin,Operator")]
     public async Task<IActionResult> ManualRetry(Guid messageId, CancellationToken ct)
     {
         var ok = await _queue.ManualRetryAsync(messageId, ct);
@@ -32,6 +35,7 @@ public sealed class QueueController : ControllerBase
     }
 
     [HttpPost("queue/{messageId:guid}/cancel")]
+    [Authorize(Roles = "Admin,Operator")]
     public async Task<IActionResult> Cancel(Guid messageId, CancellationToken ct)
     {
         var ok = await _queue.CancelAsync(messageId, ct);
@@ -41,11 +45,13 @@ public sealed class QueueController : ControllerBase
     [HttpGet("dlq")]
     public async Task<IActionResult> GetDeadLetters([FromQuery] int take = 100, CancellationToken ct = default)
     {
-        var items = await _queue.GetDeadLetterMessagesAsync(take, ct);
+        Guid? ownerFilter = User.IsPrivilegedOperator() ? null : User.GetUserId();
+        var items = await _queue.GetDeadLetterMessagesAsync(ownerFilter, take, ct);
         return Ok(items);
     }
 
     [HttpPost("dlq/{messageId:guid}/retry")]
+    [Authorize(Roles = "Admin,Operator")]
     public async Task<IActionResult> RetryDeadLetter(Guid messageId, CancellationToken ct)
     {
         var ok = await _queue.ManualRetryAsync(messageId, ct);

@@ -14,7 +14,15 @@ public sealed partial class EmailSecurityValidator
     [GeneratedRegex(@"^[^@\s\r\n<>]+@[^@\s\r\n<>]+\.[^@\s\r\n<>]+$")]
     private static partial Regex SimpleEmailRegex();
 
+    [GeneratedRegex(@"^[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+$")]
+    private static partial Regex MimeTypeRegex();
+
     public long MaxAttachmentBytes { get; set; } = 10 * 1024 * 1024; // 10 MB per attachment
+    public long MaxTotalAttachmentsBytes { get; set; } = 20 * 1024 * 1024; // 20 MB total
+    public int MaxAttachmentsPerMessage { get; set; } = 10;
+    public int MaxRecipientsPerMessage { get; set; } = 100;
+    public int MaxBodyCharacters { get; set; } = 1_048_576; // 1 MB text/html
+    public int MaxBulkBatchSize { get; set; } = 100;
 
     public void ValidateEmailMessage(EmailMessage message)
     {
@@ -28,6 +36,9 @@ public sealed partial class EmailSecurityValidator
         if (message.Recipients == null || message.Recipients.Count == 0)
             throw new ArgumentException("At least one recipient (To, Cc, or Bcc) is required.");
 
+        if (message.Recipients.Count > MaxRecipientsPerMessage)
+            throw new ArgumentException($"Recipient count ({message.Recipients.Count}) exceeds maximum allowed ({MaxRecipientsPerMessage}).");
+
         foreach (var recipient in message.Recipients)
         {
             if (string.IsNullOrWhiteSpace(recipient.Address) || !IsValidEmail(recipient.Address))
@@ -40,13 +51,26 @@ public sealed partial class EmailSecurityValidator
         if (string.IsNullOrEmpty(message.TextBody) && string.IsNullOrEmpty(message.HtmlBody))
             throw new ArgumentException("Email message must have either TextBody or HtmlBody.");
 
+        if (message.TextBody?.Length > MaxBodyCharacters)
+            throw new ArgumentException($"TextBody exceeds maximum allowed length ({MaxBodyCharacters} characters).");
+        if (message.HtmlBody?.Length > MaxBodyCharacters)
+            throw new ArgumentException($"HtmlBody exceeds maximum allowed length ({MaxBodyCharacters} characters).");
+
+        if (message.Attachments.Count > MaxAttachmentsPerMessage)
+            throw new ArgumentException($"Attachment count ({message.Attachments.Count}) exceeds maximum allowed ({MaxAttachmentsPerMessage}).");
+
+        long totalAttachmentBytes = 0;
         foreach (var att in message.Attachments)
         {
             if (string.IsNullOrWhiteSpace(att.FileName))
                 throw new ArgumentException("Attachment filename cannot be empty.");
 
             ValidateNoCrlf(att.FileName, nameof(EmailAttachment.FileName));
+            ValidateSafeFileName(att.FileName);
             ValidateNoCrlf(att.ContentType, nameof(EmailAttachment.ContentType));
+
+            if (!MimeTypeRegex().IsMatch(att.ContentType))
+                throw new ArgumentException($"Invalid attachment ContentType '{att.ContentType}'.");
 
             var ext = Path.GetExtension(att.FileName);
             if (!string.IsNullOrEmpty(ext) && BlockedExtensions.Contains(ext))
@@ -54,7 +78,17 @@ public sealed partial class EmailSecurityValidator
 
             if (att.Content.Length > MaxAttachmentBytes)
                 throw new ArgumentException($"Attachment '{att.FileName}' exceeds maximum allowed size ({MaxAttachmentBytes} bytes).");
+
+            totalAttachmentBytes += att.Content.Length;
+            if (totalAttachmentBytes > MaxTotalAttachmentsBytes)
+                throw new ArgumentException($"Total attachment size exceeds maximum allowed ({MaxTotalAttachmentsBytes} bytes).");
         }
+    }
+
+    public static void ValidateSafeFileName(string fileName)
+    {
+        if (fileName.Contains('/') || fileName.Contains('\\') || fileName.Contains("..") || fileName.Contains(':'))
+            throw new ArgumentException($"Unsafe attachment filename '{fileName}': path characters are not permitted.");
     }
 
     public static bool IsValidEmail(string address) => SimpleEmailRegex().IsMatch(address);

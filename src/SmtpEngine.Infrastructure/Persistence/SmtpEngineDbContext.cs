@@ -35,6 +35,7 @@ public class SmtpEngineDbContext : DbContext
             b.Property(x => x.Username).HasMaxLength(320);
             b.Property(x => x.EncryptedPassword).HasMaxLength(2048);
             b.HasIndex(x => x.Name).IsUnique();
+            b.HasIndex(x => x.OwnerUserId);
             b.HasIndex(x => new { x.IsEnabled, x.IsDefault });
         });
 
@@ -46,6 +47,7 @@ public class SmtpEngineDbContext : DbContext
             b.Property(x => x.Subject).IsRequired().HasMaxLength(998);
             b.Property(x => x.IdempotencyKey).HasMaxLength(200);
             b.HasIndex(x => x.IdempotencyKey).IsUnique().HasFilter("[IdempotencyKey] IS NOT NULL");
+            b.HasIndex(x => x.OwnerUserId);
             b.HasIndex(x => new { x.Status, x.CreatedAtUtc });
             b.HasMany(x => x.Recipients).WithOne(r => r.EmailMessage).HasForeignKey(r => r.EmailMessageId).OnDelete(DeleteBehavior.Cascade);
             b.HasMany(x => x.Attachments).WithOne(a => a.EmailMessage).HasForeignKey(a => a.EmailMessageId).OnDelete(DeleteBehavior.Cascade);

@@ -1,5 +1,7 @@
 using System.Text;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
@@ -8,6 +10,30 @@ using SmtpEngine.Infrastructure;
 using SmtpEngine.Infrastructure.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
+
+builder.WebHost.ConfigureKestrel(kestrel =>
+{
+    kestrel.Limits.MaxRequestBodySize = 30 * 1024 * 1024; // 30 MB HTTP request cap
+});
+
+builder.Services.AddRateLimiter(rate =>
+{
+    rate.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    rate.AddFixedWindowLimiter("auth-policy", opt =>
+    {
+        opt.Window = TimeSpan.FromMinutes(1);
+        opt.PermitLimit = int.TryParse(builder.Configuration["RateLimiting:AuthPerMinute"], out var authLimit) ? authLimit : 30;
+        opt.QueueLimit = 0;
+    });
+    rate.AddFixedWindowLimiter("send-policy", opt =>
+    {
+        opt.Window = TimeSpan.FromMinutes(1);
+        opt.PermitLimit = int.TryParse(builder.Configuration["RateLimiting:SendPerMinute"], out var sendLimit) ? sendLimit : 120;
+        opt.QueueLimit = 0;
+    });
+});
+
+builder.Services.AddProblemDetails();
 
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? "Server=localhost;Database=SmtpEngineDb;Trusted_Connection=True;TrustServerCertificate=True;";
@@ -107,7 +133,11 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
-if (app.Environment.IsDevelopment())
+if (!app.Environment.IsDevelopment())
+{
+    app.UseExceptionHandler();
+}
+else
 {
     app.UseSwagger();
     app.UseSwaggerUI(options =>
@@ -116,6 +146,7 @@ if (app.Environment.IsDevelopment())
     });
 }
 
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();

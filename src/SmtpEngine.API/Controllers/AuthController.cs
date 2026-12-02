@@ -1,6 +1,10 @@
+using System.Data;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using SmtpEngine.API.Contracts;
 using SmtpEngine.API.Security;
@@ -16,25 +20,87 @@ public sealed class AuthController : ControllerBase
 {
     private const int MaxFailedAttempts = 5;
     private static readonly TimeSpan LockoutDuration = TimeSpan.FromMinutes(15);
+    private static readonly SemaphoreSlim BootstrapGate = new(1, 1);
+    private static readonly HashSet<string> AllowedRoles = new(StringComparer.Ordinal) { "Admin", "Operator", "User" };
 
     private readonly SmtpEngineDbContext _db;
     private readonly PasswordHashingService _passwordHasher;
     private readonly JwtTokenService _jwtService;
+    private readonly IConfiguration _configuration;
 
     public AuthController(
         SmtpEngineDbContext db,
         PasswordHashingService passwordHasher,
-        JwtTokenService jwtService)
+        JwtTokenService jwtService,
+        IConfiguration configuration)
     {
         _db = db;
         _passwordHasher = passwordHasher;
         _jwtService = jwtService;
+        _configuration = configuration;
+    }
+
+    [HttpPost("bootstrap-admin")]
+    [AllowAnonymous]
+    [EnableRateLimiting("auth-policy")]
+    public async Task<ActionResult<AuthResponse>> BootstrapAdmin([FromBody] BootstrapAdminRequest request, CancellationToken ct)
+    {
+        var configuredToken = _configuration["Auth:BootstrapToken"]
+            ?? Environment.GetEnvironmentVariable("AUTH_BOOTSTRAP_TOKEN");
+
+        if (string.IsNullOrWhiteSpace(configuredToken))
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Administrator bootstrap is disabled (no BootstrapToken configured)." });
+
+        var providedBytes = Encoding.UTF8.GetBytes(request.BootstrapToken ?? string.Empty);
+        var expectedBytes = Encoding.UTF8.GetBytes(configuredToken);
+        if (providedBytes.Length != expectedBytes.Length || !CryptographicOperations.FixedTimeEquals(providedBytes, expectedBytes))
+            return Unauthorized(new { error = "Invalid bootstrap token." });
+
+        var email = request.Email.Trim();
+        if (string.IsNullOrWhiteSpace(email) || !EmailSecurityValidator.IsValidEmail(email))
+            return BadRequest(new { error = "Invalid email address." });
+
+        if (string.IsNullOrWhiteSpace(request.FullName))
+            return BadRequest(new { error = "FullName is required." });
+
+        var (validPassword, passwordError) = PasswordHashingService.ValidatePasswordStrength(request.Password);
+        if (!validPassword)
+            return BadRequest(new { error = passwordError });
+
+        await BootstrapGate.WaitAsync(ct);
+        try
+        {
+            if (_db.Database.IsRelational())
+            {
+                await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                if (await _db.Users.AnyAsync(u => u.Role == "Admin", ct))
+                    return Conflict(new { error = "Initial administrator has already been provisioned. Bootstrap is disabled." });
+
+                var response = await CreateUserWithRoleAsync(email, request.FullName.Trim(), request.Password, "Admin", "AdminBootstrapped", ct);
+                await tx.CommitAsync(ct);
+                return Ok(response);
+            }
+
+            if (await _db.Users.AnyAsync(u => u.Role == "Admin", ct))
+                return Conflict(new { error = "Initial administrator has already been provisioned. Bootstrap is disabled." });
+
+            return Ok(await CreateUserWithRoleAsync(email, request.FullName.Trim(), request.Password, "Admin", "AdminBootstrapped", ct));
+        }
+        finally
+        {
+            BootstrapGate.Release();
+        }
     }
 
     [HttpPost("register")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth-policy")]
     public async Task<ActionResult<AuthResponse>> Register([FromBody] RegisterRequest request, CancellationToken ct)
     {
+        bool allowPublic = !string.Equals(_configuration["Auth:AllowPublicRegistration"], "false", StringComparison.OrdinalIgnoreCase);
+        if (!allowPublic)
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Public registration is disabled." });
+
         var email = request.Email.Trim();
         if (string.IsNullOrWhiteSpace(email) || !EmailSecurityValidator.IsValidEmail(email))
             return BadRequest(new { error = "Invalid email address." });
@@ -50,36 +116,40 @@ public sealed class AuthController : ControllerBase
         if (await _db.Users.AnyAsync(u => u.NormalizedEmail == normalizedEmail, ct))
             return Conflict(new { error = "An account with this email already exists." });
 
-        // First registered user becomes Admin; subsequent users default to User
-        bool isFirstUser = !await _db.Users.AnyAsync(ct);
+        // Public registration ALWAYS creates a standard 'User' account (never 'Admin').
+        var authResponse = await CreateUserWithRoleAsync(email, request.FullName.Trim(), request.Password, "User", "UserRegistered", ct);
+        return Ok(authResponse);
+    }
 
-        var user = new AppUser
-        {
-            Email = email,
-            NormalizedEmail = normalizedEmail,
-            FullName = request.FullName.Trim(),
-            PasswordHash = _passwordHasher.HashPassword(request.Password),
-            Role = isFirstUser ? "Admin" : "User",
-            IsActive = true,
-            LastLoginAtUtc = DateTime.UtcNow
-        };
+    [HttpPost("users/{userId:guid}/role")]
+    [Authorize(Roles = "Admin")]
+    public async Task<IActionResult> ChangeRole(Guid userId, [FromBody] ChangeRoleRequest request, CancellationToken ct)
+    {
+        if (!AllowedRoles.Contains(request.Role))
+            return BadRequest(new { error = "Role must be one of: Admin, Operator, User." });
 
-        _db.Users.Add(user);
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct);
+        if (user == null) return NotFound();
+
+        var previousRole = user.Role;
+        user.Role = request.Role;
+
         _db.EmailAuditLogs.Add(new EmailAuditLog
         {
-            EventType = "UserRegistered",
+            EventType = "UserRoleChanged",
             EntityType = nameof(AppUser),
             EntityId = user.Id.ToString(),
-            Actor = user.Email,
-            Details = $"Registered user '{user.Email}' with role '{user.Role}'."
+            Actor = User.FindFirstValue(ClaimTypes.Email) ?? "Admin",
+            Details = $"Changed role for '{user.Email}' from '{previousRole}' to '{request.Role}'."
         });
 
-        var authResponse = await IssueTokensAsync(user, ct);
-        return Ok(authResponse);
+        await _db.SaveChangesAsync(ct);
+        return Ok(new UserInfoDto(user.Id, user.Email, user.FullName, user.Role));
     }
 
     [HttpPost("login")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth-policy")]
     public async Task<ActionResult<AuthResponse>> Login([FromBody] LoginRequest request, CancellationToken ct)
     {
         var normalizedEmail = request.Email.Trim().ToUpperInvariant();
@@ -161,7 +231,6 @@ public sealed class AuthController : ControllerBase
 
         if (existing.RevokedAtUtc.HasValue)
         {
-            // Token reuse detected: revoke all active refresh tokens for this user
             var activeTokens = await _db.RefreshTokens
                 .Where(t => t.UserId == existing.UserId && t.RevokedAtUtc == null)
                 .ToListAsync(ct);
@@ -225,6 +294,38 @@ public sealed class AuthController : ControllerBase
         var role = User.FindFirstValue(ClaimTypes.Role) ?? string.Empty;
 
         return Ok(new UserInfoDto(Guid.TryParse(idStr, out var id) ? id : Guid.Empty, email, name, role));
+    }
+
+    private async Task<AuthResponse> CreateUserWithRoleAsync(
+        string email,
+        string fullName,
+        string password,
+        string role,
+        string auditEvent,
+        CancellationToken ct)
+    {
+        var user = new AppUser
+        {
+            Email = email,
+            NormalizedEmail = email.ToUpperInvariant(),
+            FullName = fullName,
+            PasswordHash = _passwordHasher.HashPassword(password),
+            Role = role,
+            IsActive = true,
+            LastLoginAtUtc = DateTime.UtcNow
+        };
+
+        _db.Users.Add(user);
+        _db.EmailAuditLogs.Add(new EmailAuditLog
+        {
+            EventType = auditEvent,
+            EntityType = nameof(AppUser),
+            EntityId = user.Id.ToString(),
+            Actor = user.Email,
+            Details = $"Created user '{user.Email}' with role '{user.Role}'."
+        });
+
+        return await IssueTokensAsync(user, ct);
     }
 
     private async Task<AuthResponse> IssueTokensAsync(AppUser user, CancellationToken ct)

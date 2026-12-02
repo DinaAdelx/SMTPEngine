@@ -24,6 +24,7 @@ public class EmailDeliveryAttempt
 public class EmailQueueItem
 {
     public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid? OwnerUserId { get; set; }
     public Guid EmailMessageId { get; set; }
     public Guid SmtpConfigurationId { get; set; }
     public QueueItemStatus Status { get; set; } = QueueItemStatus.Pending;
@@ -42,6 +43,7 @@ public class EmailQueueItem
 public class DeadLetterMessage
 {
     public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid? OwnerUserId { get; set; }
     public Guid EmailMessageId { get; set; }
     public Guid SmtpConfigurationId { get; set; }
     public string FailureReason { get; set; } = string.Empty;
