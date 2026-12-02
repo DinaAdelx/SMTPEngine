@@ -157,11 +157,12 @@ public sealed partial class MimeMessageBuilder : IMimeMessageBuilder
         ValidateNoCrlf(att.ContentType, nameof(att.ContentType));
 
         var disposition = isInline ? "inline" : "attachment";
-        var encodedName = EncodeHeaderValue(att.FileName);
-        var escapedFallback = EscapeQuotedString(att.FileName.All(c => c is >= ' ' and <= '~') ? att.FileName : encodedName);
-        var rfc2231 = EncodeRfc2231Parameter("filename", att.FileName);
+        // RFC 2047 §5 forbids encoded-words inside quoted-string parameters; use ASCII fallback + RFC 2231 filename*
+        var asciiFallback = EscapeQuotedString(CreateAsciiFilenameFallback(att.FileName));
+        var rfc2231Name = EncodeRfc2231Parameter("name", att.FileName);
+        var rfc2231Filename = EncodeRfc2231Parameter("filename", att.FileName);
 
-        sb.Append($"Content-Type: {att.ContentType}; name=\"{escapedFallback}\"\r\n");
+        AppendFoldedHeader(sb, "Content-Type", $"{att.ContentType}; name=\"{asciiFallback}\"; {rfc2231Name}");
         sb.Append("Content-Transfer-Encoding: base64\r\n");
 
         if (isInline)
@@ -171,9 +172,20 @@ public sealed partial class MimeMessageBuilder : IMimeMessageBuilder
             sb.Append($"Content-ID: <{cid}>\r\n");
         }
 
-        sb.Append($"Content-Disposition: {disposition}; filename=\"{escapedFallback}\"; {rfc2231}\r\n\r\n");
+        AppendFoldedHeader(sb, "Content-Disposition", $"{disposition}; filename=\"{asciiFallback}\"; {rfc2231Filename}");
+        sb.Append("\r\n");
         sb.Append(Convert.ToBase64String(att.Content, Base64FormattingOptions.InsertLineBreaks));
         sb.Append("\r\n");
+    }
+
+    private static string CreateAsciiFilenameFallback(string fileName)
+    {
+        var sb = new StringBuilder(fileName.Length);
+        foreach (char c in fileName)
+        {
+            sb.Append(c is >= ' ' and <= '~' ? c : '_');
+        }
+        return sb.Length > 0 ? sb.ToString() : "attachment";
     }
 
     private static void AppendRecipientsHeader(StringBuilder sb, string headerName, IEnumerable<EmailRecipient> recipients)
@@ -281,24 +293,37 @@ public sealed partial class MimeMessageBuilder : IMimeMessageBuilder
             return;
         }
 
-        var parts = full.Split(' ');
-        var line = new StringBuilder(maxLineLength);
-        foreach (var part in parts)
+        int pos = 0;
+        bool firstLine = true;
+        while (pos < full.Length)
         {
-            if (line.Length > 0 && line.Length + 1 + part.Length > maxLineLength)
+            int remaining = full.Length - pos;
+            int limit = firstLine ? maxLineLength : maxLineLength - 1;
+            if (remaining <= limit)
             {
-                sb.Append(line).Append("\r\n");
-                line.Clear();
-                line.Append(' ').Append(part);
+                if (!firstLine) sb.Append(' ');
+                sb.Append(full.AsSpan(pos)).Append("\r\n");
+                break;
             }
-            else
+
+            // Find last space within limit; if none, find next space after limit so tokens aren't broken mid-word
+            int splitAt = full.LastIndexOf(' ', pos + limit, limit);
+            if (splitAt <= pos)
             {
-                if (line.Length > 0) line.Append(' ');
-                line.Append(part);
+                splitAt = full.IndexOf(' ', pos + limit);
+                if (splitAt < 0)
+                {
+                    if (!firstLine) sb.Append(' ');
+                    sb.Append(full.AsSpan(pos)).Append("\r\n");
+                    break;
+                }
             }
+
+            if (!firstLine) sb.Append(' ');
+            sb.Append(full.AsSpan(pos, splitAt - pos)).Append("\r\n");
+            pos = splitAt + 1;
+            firstLine = false;
         }
-        if (line.Length > 0)
-            sb.Append(line).Append("\r\n");
     }
 
     private static string ExtractDomain(string email)

@@ -385,6 +385,160 @@ public class ImprovementRegressionTests
         Assert.True(sw.ElapsedMilliseconds < 15000, $"40 concurrent emails took {sw.ElapsedMilliseconds}ms");
     }
 
+    [Fact]
+    public async Task CancellationAfterData_RecordsUnknownOutcome_AndDoesNotReleaseForRetry()
+    {
+        await using var server = new FakeSmtpServer(new FakeSmtpServerOptions
+        {
+            SupportStartTls = false,
+            DelayBeforeDataResponseMs = 500
+        });
+        await using var env = new TestEnvironment();
+        await using var scope = env.CreateScope();
+
+        var configService = scope.ServiceProvider.GetRequiredService<SmtpConfigurationService>();
+        var deliveryService = scope.ServiceProvider.GetRequiredService<IEmailDeliveryService>();
+        var processor = scope.ServiceProvider.GetRequiredService<EmailQueueProcessor>();
+        var queue = scope.ServiceProvider.GetRequiredService<IEmailQueue>();
+
+        await configService.CreateAsync(new SmtpConfiguration
+        {
+            Name = "SlowDataServer",
+            Host = "127.0.0.1",
+            Port = server.Port,
+            TlsMode = TlsMode.None,
+            AuthMechanism = SmtpAuthMechanism.None,
+            SenderAddress = "sender@example.com",
+            IsDefault = true
+        }, null);
+
+        var msg = new EmailMessage
+        {
+            Subject = "Cancel After DATA",
+            TextBody = "Payload",
+            Recipients = { new EmailRecipient { Address = "rcpt@example.com" } }
+        };
+        await deliveryService.SendEmailAsync(msg, queueForBackground: true);
+
+        using var cts = new CancellationTokenSource(150);
+        await processor.ProcessBatchAsync("worker-cancel", 10, ct: cts.Token);
+
+        var status = await deliveryService.GetDeliveryStatusAsync(msg.Id);
+        Assert.Equal(EmailDeliveryStatus.UnknownOutcome, status!.Status);
+        // Must be in DLQ, NOT Pending for unsafe retry
+        var dlq = await queue.GetDeadLetterMessagesAsync();
+        Assert.Contains(dlq, d => d.EmailMessageId == msg.Id);
+    }
+
+    [Fact]
+    public async Task PartialAcceptance_WithTransientRecipientFailure_RetriesOnlyFailedRecipient()
+    {
+        await using var server = new FakeSmtpServer(new FakeSmtpServerOptions
+        {
+            SupportStartTls = false,
+            Transient450Remaining = 1 // 1st RCPT TO succeeds? Wait: server decrements on every RCPT TO!
+        });
+        // Use a custom server setup: first attempt rejects one recipient with 450, second attempt accepts it
+        await using var env = new TestEnvironment(retryBaseDelay: TimeSpan.FromMilliseconds(20));
+        await using var scope = env.CreateScope();
+
+        var configService = scope.ServiceProvider.GetRequiredService<SmtpConfigurationService>();
+        var deliveryService = scope.ServiceProvider.GetRequiredService<IEmailDeliveryService>();
+        var processor = scope.ServiceProvider.GetRequiredService<EmailQueueProcessor>();
+        var queue = scope.ServiceProvider.GetRequiredService<IEmailQueue>();
+
+        await configService.CreateAsync(new SmtpConfiguration
+        {
+            Name = "PartialRetryServer",
+            Host = "127.0.0.1",
+            Port = server.Port,
+            TlsMode = TlsMode.None,
+            AuthMechanism = SmtpAuthMechanism.None,
+            SenderAddress = "sender@example.com",
+            IsDefault = true
+        }, null);
+
+        var msg = new EmailMessage
+        {
+            Subject = "Partial Transient",
+            TextBody = "Hello",
+            Recipients =
+            {
+                new EmailRecipient { Address = "first@example.com" },
+                new EmailRecipient { Address = "second@example.com" }
+            }
+        };
+        await deliveryService.SendEmailAsync(msg, queueForBackground: true);
+
+        // Attempt 1: first@example.com gets 450 (transient), second@example.com gets 250 -> PartiallyAccepted!
+        await processor.ProcessBatchAsync("worker-1", 10);
+        var after1 = await deliveryService.GetDeliveryStatusAsync(msg.Id);
+        Assert.Equal(EmailDeliveryStatus.PartiallyAccepted, after1!.Status);
+        Assert.Single(server.ReceivedMessages);
+        Assert.Equal(new[] { "second@example.com" }, server.ReceivedMessages.First().RcptTo);
+
+        await Task.Delay(50);
+
+        // Attempt 2: ONLY first@example.com is retried (second@example.com is NOT resent!)
+        await processor.ProcessBatchAsync("worker-1", 10);
+        var after2 = await deliveryService.GetDeliveryStatusAsync(msg.Id);
+        Assert.Equal(EmailDeliveryStatus.AcceptedByServer, after2!.Status);
+        Assert.Equal(2, server.ReceivedMessages.Count);
+
+        // Manual retry on a Completed/AcceptedByServer message must be rejected
+        Assert.False(await queue.ManualRetryAsync(msg.Id));
+    }
+
+    [Fact]
+    public async Task DatabaseRateLimiter_ConcurrentRequests_EnforcesAtomicLimit()
+    {
+        await using var server = new FakeSmtpServer(new FakeSmtpServerOptions { SupportStartTls = false });
+        await using var env = new TestEnvironment(rateLimitPerMinute: 3);
+
+        Guid cfgId;
+        await using (var setup = env.CreateScope())
+        {
+            var cfg = await setup.ServiceProvider.GetRequiredService<SmtpConfigurationService>().CreateAsync(new SmtpConfiguration
+            {
+                Name = "AtomicRateCfg",
+                Host = "127.0.0.1",
+                Port = server.Port,
+                TlsMode = TlsMode.None,
+                AuthMechanism = SmtpAuthMechanism.None,
+                SenderAddress = "sender@example.com",
+                IsDefault = true
+            }, null);
+            cfgId = cfg.Id;
+        }
+
+        int succeeded = 0;
+        int rejected = 0;
+        var tasks = Enumerable.Range(1, 8).Select(async i =>
+        {
+            await using var s = env.CreateScope();
+            var svc = s.ServiceProvider.GetRequiredService<IEmailDeliveryService>();
+            try
+            {
+                await svc.SendEmailAsync(new EmailMessage
+                {
+                    SmtpConfigurationId = cfgId,
+                    Subject = $"Atomic {i}",
+                    TextBody = "Body",
+                    Recipients = { new EmailRecipient { Address = $"u{i}@example.com" } }
+                }, queueForBackground: true);
+                Interlocked.Increment(ref succeeded);
+            }
+            catch (InvalidOperationException)
+            {
+                Interlocked.Increment(ref rejected);
+            }
+        });
+
+        await Task.WhenAll(tasks);
+        Assert.Equal(3, succeeded);
+        Assert.Equal(5, rejected);
+    }
+
     private sealed class InMemoryLineConnection : ISmtpConnection
     {
         private readonly Queue<string> _lines;

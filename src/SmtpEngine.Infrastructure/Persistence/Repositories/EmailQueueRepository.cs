@@ -127,7 +127,32 @@ public sealed class EmailQueueRepository : IEmailQueue
     {
         var now = DateTime.UtcNow;
         var newVersion = Guid.NewGuid();
-        int updated = await _db.EmailQueue
+
+        if (_db.Database.IsRelational())
+        {
+            await using var tx = await _db.Database.BeginTransactionAsync(ct);
+            int updated = await _db.EmailQueue
+                .Where(q => q.Id == queueItemId && q.LockedByWorkerId == workerId && q.Status == QueueItemStatus.Processing)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(q => q.Status, QueueItemStatus.DeadLettered)
+                    .SetProperty(q => q.LockedByWorkerId, (string?)null)
+                    .SetProperty(q => q.LockedUntilUtc, (DateTime?)null)
+                    .SetProperty(q => q.VersionToken, newVersion)
+                    .SetProperty(q => q.UpdatedAtUtc, now), ct);
+
+            if (updated != 1)
+            {
+                await tx.RollbackAsync(ct);
+                return false;
+            }
+
+            _db.DeadLetterMessages.Add(deadLetter);
+            await _db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            return true;
+        }
+
+        int nonRelUpdated = await _db.EmailQueue
             .Where(q => q.Id == queueItemId && q.LockedByWorkerId == workerId && q.Status == QueueItemStatus.Processing)
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(q => q.Status, QueueItemStatus.DeadLettered)
@@ -136,7 +161,7 @@ public sealed class EmailQueueRepository : IEmailQueue
                 .SetProperty(q => q.VersionToken, newVersion)
                 .SetProperty(q => q.UpdatedAtUtc, now), ct);
 
-        if (updated != 1)
+        if (nonRelUpdated != 1)
             return false;
 
         _db.DeadLetterMessages.Add(deadLetter);
@@ -180,6 +205,14 @@ public sealed class EmailQueueRepository : IEmailQueue
         var item = await _db.EmailQueue.FirstOrDefaultAsync(q => q.EmailMessageId == emailMessageId, ct);
         if (item == null) return false;
 
+        // Only eligible terminal/retryable states may be manually retried
+        if (item.Status is QueueItemStatus.Completed or QueueItemStatus.Processing)
+            return false;
+
+        var message = await _db.EmailMessages.FirstOrDefaultAsync(m => m.Id == emailMessageId, ct);
+        if (message == null || message.Status == EmailDeliveryStatus.AcceptedByServer)
+            return false;
+
         item.Status = QueueItemStatus.Pending;
         item.NextAttemptAtUtc = DateTime.UtcNow;
         item.LockedByWorkerId = null;
@@ -197,12 +230,11 @@ public sealed class EmailQueueRepository : IEmailQueue
             dlq.RequeuedAtUtc = DateTime.UtcNow;
         }
 
-        var message = await _db.EmailMessages.FirstOrDefaultAsync(m => m.Id == emailMessageId, ct);
-        if (message != null)
+        if (message.Status != EmailDeliveryStatus.PartiallyAccepted)
         {
             message.Status = EmailDeliveryStatus.Queued;
-            message.UpdatedAtUtc = DateTime.UtcNow;
         }
+        message.UpdatedAtUtc = DateTime.UtcNow;
 
         await _db.SaveChangesAsync(ct);
         return true;

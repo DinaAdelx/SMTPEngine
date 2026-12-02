@@ -65,3 +65,11 @@ public class EmailAuditLog
     public string Details { get; set; } = string.Empty;
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 }
+
+public class RateLimitBucket
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid SmtpConfigurationId { get; set; }
+    public DateTime WindowMinuteUtc { get; set; }
+    public int RequestCount { get; set; }
+}

@@ -36,7 +36,8 @@ public sealed class EmailQueueProcessor
         TimeSpan? lockDuration = null,
         CancellationToken ct = default)
     {
-        var items = await _queue.ClaimBatchAsync(workerId, batchSize, lockDuration ?? TimeSpan.FromMinutes(2), ct);
+        var leaseDuration = lockDuration ?? TimeSpan.FromMinutes(2);
+        var items = await _queue.ClaimBatchAsync(workerId, batchSize, leaseDuration, ct);
         if (items.Count == 0)
             return 0;
 
@@ -69,14 +70,45 @@ public sealed class EmailQueueProcessor
                 continue;
             }
 
+            using var renewalCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var renewalTask = RunLeaseRenewalLoopAsync(item.Id, workerId, leaseDuration, renewalCts.Token);
+
             try
             {
                 var attemptNumber = item.RetryCount + 1;
                 var result = await _deliveryService.ExecuteDeliveryAttemptAsync(message, config, attemptNumber, ct);
 
-                if (result.Outcome is EmailDeliveryStatus.AcceptedByServer or EmailDeliveryStatus.PartiallyAccepted)
+                if (result.Outcome == EmailDeliveryStatus.AcceptedByServer)
                 {
                     await _queue.MarkCompletedAsync(item.Id, workerId, ct);
+                }
+                else if (result.Outcome == EmailDeliveryStatus.PartiallyAccepted)
+                {
+                    // Retry ONLY if any remaining unaccepted recipients had a transient/network error
+                    var hasRetryableRecipients = result.RecipientResults.Any(r =>
+                        !r.Accepted && r.ErrorCategory is SmtpErrorCategory.Transient or SmtpErrorCategory.Network);
+
+                    if (hasRetryableRecipients && _retryPolicy.ShouldRetry(SmtpErrorCategory.Transient, item.RetryCount, item.MaxRetries))
+                    {
+                        var delay = _retryPolicy.CalculateDelay(item.RetryCount);
+                        var nextAttemptAt = DateTime.UtcNow.Add(delay);
+                        _logger.LogWarning(
+                            "Partial acceptance for message {MessageId} (attempt {Attempt}/{MaxRetries}): retrying remaining transient recipients at {NextAttempt}.",
+                            message.Id, attemptNumber, item.MaxRetries + 1, nextAttemptAt);
+                        await _queue.ScheduleRetryAsync(item.Id, workerId, nextAttemptAt, ct);
+                    }
+                    else
+                    {
+                        await MoveToDlqAsync(
+                            item,
+                            workerId,
+                            message,
+                            "Partially accepted: remaining recipients failed permanently or retries exhausted.",
+                            SmtpErrorCategory.Permanent,
+                            result.ResponseCode,
+                            result.ResponseMessage,
+                            ct);
+                    }
                 }
                 else if (_retryPolicy.ShouldRetry(result.ErrorCategory, item.RetryCount, item.MaxRetries))
                 {
@@ -97,17 +129,31 @@ public sealed class EmailQueueProcessor
                         result.ErrorCategory,
                         result.ResponseCode,
                         result.ResponseMessage,
-                        ct);
+                        CancellationToken.None);
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                // Safely release claim so another worker can pick it up immediately
                 await _queue.ReleaseClaimAsync(item.Id, workerId, ct: CancellationToken.None);
+            }
+            finally
+            {
+                renewalCts.Cancel();
+                try { await renewalTask; } catch { /* expected on cancellation */ }
             }
         }
 
         return items.Count;
+    }
+
+    private async Task RunLeaseRenewalLoopAsync(Guid queueItemId, string workerId, TimeSpan leaseDuration, CancellationToken ct)
+    {
+        var interval = TimeSpan.FromMilliseconds(Math.Max(50, leaseDuration.TotalMilliseconds / 3.0));
+        while (!ct.IsCancellationRequested)
+        {
+            await Task.Delay(interval, ct);
+            await _queue.RenewLeaseAsync(queueItemId, workerId, leaseDuration, ct);
+        }
     }
 
     private async Task MoveToDlqAsync(
@@ -134,7 +180,7 @@ public sealed class EmailQueueProcessor
 
         await _queue.MoveToDeadLetterAsync(item.Id, workerId, dlq, ct);
 
-        if (message.Status != EmailDeliveryStatus.UnknownOutcome)
+        if (message.Status is not (EmailDeliveryStatus.UnknownOutcome or EmailDeliveryStatus.PartiallyAccepted))
         {
             message.Status = EmailDeliveryStatus.DeadLettered;
             await _deliveryRepo.UpdateMessageAsync(message, ct);

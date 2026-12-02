@@ -19,6 +19,7 @@ public class SmtpEngineDbContext : DbContext
     public DbSet<EmailAuditLog> EmailAuditLogs => Set<EmailAuditLog>();
     public DbSet<AppUser> Users => Set<AppUser>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+    public DbSet<RateLimitBucket> RateLimitBuckets => Set<RateLimitBucket>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -125,6 +126,13 @@ public class SmtpEngineDbContext : DbContext
             b.Property(x => x.TokenHash).IsRequired().HasMaxLength(128);
             b.HasIndex(x => x.TokenHash).IsUnique();
             b.HasIndex(x => new { x.UserId, x.ExpiresAtUtc });
+        });
+
+        modelBuilder.Entity<RateLimitBucket>(b =>
+        {
+            b.ToTable("RateLimitBuckets");
+            b.HasKey(x => x.Id);
+            b.HasIndex(x => new { x.SmtpConfigurationId, x.WindowMinuteUtc }).IsUnique();
         });
     }
 }

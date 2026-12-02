@@ -203,6 +203,19 @@ public sealed class SmtpClient : ISmtpClient
                 ProtocolTranscript = string.Join("\n", transcript)
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested && dataTerminatorSent)
+        {
+            if (pooled != null) pooled.IsHealthy = false;
+            sw.Stop();
+            return new SmtpDeliveryResult
+            {
+                Outcome = EmailDeliveryStatus.UnknownOutcome,
+                ErrorCategory = SmtpErrorCategory.UnknownOutcome,
+                ErrorMessage = "Operation cancelled after DATA submission before receiving final server response.",
+                DurationMs = sw.ElapsedMilliseconds,
+                ProtocolTranscript = string.Join("\n", transcript)
+            };
+        }
         catch (Exception ex) when (ex is IOException or SocketException or TimeoutException or AuthenticationException)
         {
             if (pooled != null) pooled.IsHealthy = false;

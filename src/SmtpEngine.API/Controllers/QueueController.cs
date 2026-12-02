@@ -28,7 +28,7 @@ public sealed class QueueController : ControllerBase
     public async Task<IActionResult> ManualRetry(Guid messageId, CancellationToken ct)
     {
         var ok = await _queue.ManualRetryAsync(messageId, ct);
-        return ok ? Ok(new { messageId, status = "Requeued" }) : NotFound();
+        return ok ? Ok(new { messageId, status = "Requeued" }) : Conflict("Message is not eligible for manual retry.");
     }
 
     [HttpPost("queue/{messageId:guid}/cancel")]

@@ -405,6 +405,29 @@ namespace SmtpEngine.Infrastructure.Persistence.Migrations
                     b.ToTable("EmailRecipients", (string)null);
                 });
 
+            modelBuilder.Entity("SmtpEngine.Domain.Entities.RateLimitBucket", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("RequestCount")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("SmtpConfigurationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("WindowMinuteUtc")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SmtpConfigurationId", "WindowMinuteUtc")
+                        .IsUnique();
+
+                    b.ToTable("RateLimitBuckets", (string)null);
+                });
+
             modelBuilder.Entity("SmtpEngine.Domain.Entities.RefreshToken", b =>
                 {
                     b.Property<Guid>("Id")

@@ -185,7 +185,7 @@ public sealed class EmailDeliveryService : IEmailDeliveryService
             ProtocolTranscript = result.ProtocolTranscript
         };
 
-        await _deliveryRepo.AddAttemptAsync(attempt, ct);
+        await _deliveryRepo.AddAttemptAsync(attempt, CancellationToken.None);
 
         message.Status = result.Outcome;
         message.LastSmtpResponseCode = result.ResponseCode;
@@ -194,7 +194,7 @@ public sealed class EmailDeliveryService : IEmailDeliveryService
         {
             message.AcceptedAtUtc = DateTime.UtcNow;
         }
-        await _deliveryRepo.UpdateMessageAsync(message, ct);
+        await _deliveryRepo.UpdateMessageAsync(message, CancellationToken.None);
 
         await _deliveryRepo.AddAuditLogAsync(new EmailAuditLog
         {
@@ -202,7 +202,7 @@ public sealed class EmailDeliveryService : IEmailDeliveryService
             EntityType = nameof(EmailMessage),
             EntityId = message.Id.ToString(),
             Details = $"Attempt #{attemptNumber} outcome={result.Outcome}, category={result.ErrorCategory}, code={result.ResponseCode}."
-        }, ct);
+        }, CancellationToken.None);
 
         return result;
     }
