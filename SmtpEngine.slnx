@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SmtpEngine.API/SmtpEngine.API.csproj" />
+    <Project Path="src/SmtpEngine.Application/SmtpEngine.Application.csproj" />
+    <Project Path="src/SmtpEngine.Domain/SmtpEngine.Domain.csproj" />
+    <Project Path="src/SmtpEngine.Infrastructure/SmtpEngine.Infrastructure.csproj" />
+    <Project Path="src/SmtpEngine.Worker/SmtpEngine.Worker.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SmtpEngine.Tests/SmtpEngine.Tests.csproj" />
+  </Folder>
+</Solution>

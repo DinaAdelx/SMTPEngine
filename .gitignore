@@ -1,0 +1,16 @@
+
+# Visual Studio temporary files
+.vs/
+**/.vs/
+
+# Build folders
+[Bb]in/
+[Oo]bj/
+
+# User-specific files
+*.user
+*.suo
+*.cache
+
+# Visual Studio generated files
+*.sln.docstates
